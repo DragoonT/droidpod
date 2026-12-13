@@ -141,6 +141,13 @@ and can request a screenshot when it needs visual context.
   internet. Tailnet Only limits connections to your tailnet. Both require OAuth for MCP access.
 - **Stop access from the phone.** **Pause** blocks requests across restarts.
   **Revoke All** removes paired clients and invalidates their tokens.
+- **Optional hardware pause.** On Home, under **Access & Protection**, turn on **Volume Down pause**
+  and press Volume Down twice within 0.4 seconds. Check for the pause notice before relying on it.
+  Volume still changes. Repeating the shortcut never resumes access; use **Resume** in DroidPod.
+  Pausing blocks further input, but cannot undo an action already sent to Android.
+  The shortcut is off by default. It asks Android for accessibility key events, ignores other keys
+  and never consumes them. Key delivery varies by device and accessibility settings. Keep the
+  on-screen **Pause** button as a fallback.
 - **Know the guard’s limits.** Sensitive App Guard blocks known banking, authentication
   and password manager apps by default. It cannot identify a banking website in a browser.
 - **Webhooks are optional.** Enabling one sends notification content to the destination you configure.

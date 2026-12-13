@@ -616,6 +616,21 @@ public class MainActivity extends Activity {
         overlaySwitch.setContentDescription("Control indicator");
         accessCard.addView(settingRow("Control indicator", overlayDesc, overlaySwitch), topMargin(14));
 
+        addDivider(accessCard, 14);
+        TextView pauseDesc = text("Press Volume Down twice within 0.4 seconds to pause remote access. "
+                        + "Volume still changes. Key delivery varies by device and accessibility settings. "
+                        + "Test this shortcut on your phone before relying on it.",
+                12, TEXT_DIM, false);
+        pauseDesc.setLineSpacing(dp(2), 1f);
+        Switch hardwarePause = new Switch(this);
+        hardwarePause.setThumbTintList(new ColorStateList(states, new int[] {GREEN, GRAY}));
+        hardwarePause.setTrackTintList(new ColorStateList(states, new int[] {withAlpha(GREEN, 0x66), BUTTON_STROKE}));
+        hardwarePause.setMinHeight(dp(48));
+        hardwarePause.setChecked(Prefs.hardwarePauseEnabled(this));
+        hardwarePause.setContentDescription("Volume Down pause");
+        hardwarePause.setOnCheckedChangeListener((v, on) -> Prefs.setHardwarePause(this, on));
+        accessCard.addView(settingRow("Volume Down pause", pauseDesc, hardwarePause), topMargin(14));
+
         container.addView(accessCard, topMargin(14));
         return container;
     }
@@ -960,8 +975,10 @@ public class MainActivity extends Activity {
         if (action == null) return null;
         String url = action.url;
         switch (action.act) {
-            case TOGGLE_PAUSE:
-                return this::togglePause;
+            case PAUSE:
+                return () -> setPaused(true);
+            case RESUME:
+                return () -> setPaused(false);
             case OPEN_TAILSCALE:
                 return () -> openTailscale(url);
             case OPEN_WEB:
@@ -1072,8 +1089,7 @@ public class MainActivity extends Activity {
                 new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
     }
 
-    private void togglePause() {
-        boolean pause = !Prefs.isPaused(this);
+    private void setPaused(boolean pause) {
         BridgeService.setPaused(this, pause);
         updateUi();
         Toast.makeText(this, pause ? "Paused. Remote access is off."

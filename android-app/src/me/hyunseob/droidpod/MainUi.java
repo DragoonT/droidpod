@@ -27,8 +27,9 @@ final class MainUi {
 
     /** What a tap does. */
     enum Act {
-        /** Pause or resume. */
-        TOGGLE_PAUSE,
+        /** A stale Pause button must never resume after a hardware pause. */
+        PAUSE,
+        RESUME,
         /** Open {@link Action#url}, a link that came from tsfunnel, after the check every such link gets. */
         OPEN_TAILSCALE,
         /** Open {@link Action#url}, a link written into the app. */
@@ -268,19 +269,19 @@ final class MainUi {
             ui.banner(Tone.AMBER, false, Tone.AMBER, Tone.AMBER);
             ui.statusTitle = "Paused";
             ui.statusDetail = "Remote access and webhooks are off until you resume.";
-            ui.statusButton("Resume", true, new Action(Act.TOGGLE_PAUSE));
+            ui.statusButton("Resume", true, new Action(Act.RESUME));
         } else if (live && !st.tsOnline) {
             ui.banner(Tone.AMBER, true, Tone.AMBER, Tone.AMBER);
             ui.statusTitle = "Reconnecting…";
             ui.statusDetail = "Tailscale connection interrupted. Reconnecting automatically.";
-            ui.statusButton("Pause", false, new Action(Act.TOGGLE_PAUSE));
+            ui.statusButton("Pause", false, new Action(Act.PAUSE));
         } else if (live) {
             ui.banner(Tone.GREEN, false, Tone.GREEN, Tone.GREEN);
             ui.statusTitle = "Live · " + modeLabel;
             String clientSummary = clients < 0 ? "Checking clients…"
                     : (clients == 0 ? "No clients paired yet" : clients + (clients == 1 ? " client" : " clients"));
             ui.statusDetail = clientSummary + " · TLS active";
-            ui.statusButton("Pause", false, new Action(Act.TOGGLE_PAUSE));
+            ui.statusButton("Pause", false, new Action(Act.PAUSE));
         } else if (needsLogin) {
             ui.banner(Tone.AMBER, false, Tone.AMBER, Tone.AMBER);
             ui.statusTitle = st.tsKeyExpired ? "Tailscale key expired" : "Tailscale login required";
@@ -300,12 +301,12 @@ final class MainUi {
             ui.statusTitle = "Issuing HTTPS certificate…";
             ui.statusDetail = "Tailscale connected · "
                     + certWait("Let's Encrypt", st.certProvisioningSince, in.elapsedNow);
-            ui.statusButton(paused ? "Resume" : "Pause", paused, new Action(Act.TOGGLE_PAUSE));
+            ui.statusButton(paused ? "Resume" : "Pause", paused, new Action(paused ? Act.RESUME : Act.PAUSE));
         } else {
             ui.banner(Tone.PLAIN, true, Tone.DIM, Tone.PLAIN);
             ui.statusTitle = !st.mcpUrl.isEmpty() ? "Starting listener…" : "Connecting to Tailscale…";
             ui.statusDetail = st.lastStatus;
-            ui.statusButton(paused ? "Resume" : "Pause", paused, new Action(Act.TOGGLE_PAUSE));
+            ui.statusButton(paused ? "Resume" : "Pause", paused, new Action(paused ? Act.RESUME : Act.PAUSE));
         }
 
         // Home warning banner when a permission drops, Tailscale key expiry is
