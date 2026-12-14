@@ -20,6 +20,7 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
+import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -118,6 +119,77 @@ public class BridgeService extends Service {
         } else {
             ensureStarted(app);
         }
+    }
+
+    /**
+     * Clears local Tailscale node state (machine keys, cached TLS certs, saved
+     * auth key) while preserving Android permissions and OAuth client state
+     * ({@code mcp-state.json}), then restarts tsfunnel for a clean sign-in.
+     *
+     * <p>The pending reset flag is persisted before terminating tsfunnel so a
+     * concurrent launch or service restart cannot skip cleanup and reconnect
+     * with stale node state.
+     */
+    public static boolean resetTailscaleNode(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        boolean committed = app.getSharedPreferences(Prefs.PREFS, MODE_PRIVATE).edit()
+                .remove(Prefs.KEY_AUTHKEY)
+                .putBoolean(Prefs.KEY_PENDING_TS_RESET, true)
+                .commit();
+        Log.i(TAG, "tailscale_node_reset committed=" + committed);
+        if (!committed) {
+            String failedStatus = app.getString(R.string.status_reset_tailscale_failed);
+            BridgeState.update(bs -> {
+                bs.funnelReady = false;
+                bs.tsOnline = false;
+                bs.authUrl = "";
+                bs.tsStartError = TsEvents.ERR_RESET_FAILED;
+                bs.lastStatus = failedStatus;
+            });
+            BridgeService svc = instance;
+            if (svc != null) svc.postStatus();
+            refreshAlertNotification(app);
+            return false;
+        }
+        String resettingStatus = app.getString(R.string.status_resetting_tailscale);
+        BridgeState.update(bs -> {
+            bs.funnelReady = false;
+            bs.mcpUrl = "";
+            bs.authUrl = "";
+            bs.lastStatus = resettingStatus;
+            bs.setupError = "";
+            bs.funnelHelpUrl = "";
+            bs.tsStartError = "";
+            bs.certProvisioning = false;
+            bs.certProvisioningSince = 0L;
+            bs.certError = "";
+            bs.tsOnline = true;
+            bs.tsBackendState = "";
+            bs.tsKeyExpired = false;
+            bs.tsKeyExpiryAt = 0L;
+            bs.tsKeyExpiringSoon = false;
+        });
+        BridgeService svc = instance;
+        if (svc != null) {
+            svc.postStatus();
+            svc.supervisor.resetTsStateAndRestart();
+            refreshAlertNotification(app);
+            return true;
+        }
+        boolean cleared = TsSupervisor.clearTailscaleState(new File(app.getFilesDir(), "tsnet-state"));
+        if (cleared && Prefs.setPendingTsReset(app, false)) {
+            ensureStarted(app);
+            refreshAlertNotification(app);
+            return true;
+        }
+        String failedStatus = app.getString(R.string.status_reset_tailscale_failed);
+        BridgeState.update(bs -> {
+            bs.tsOnline = false;
+            bs.tsStartError = TsEvents.ERR_RESET_FAILED;
+            bs.lastStatus = failedStatus;
+        });
+        refreshAlertNotification(app);
+        return false;
     }
 
     /**

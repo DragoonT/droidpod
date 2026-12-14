@@ -13,6 +13,7 @@ import java.io.File;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +36,7 @@ final class TsSupervisor {
 
     /** What a line of tsfunnel's output starts with when it is an event and not log text. */
     private static final String EVENT_PREFIX = "@" + LocalLink.eventTag(BridgeService.localSecret) + " ";
+    private final Object tsProcessLock = new Object();
     private volatile Process tsProcess;
     private final Object networkPushLock = new Object();
     private ScheduledFuture<?> pendingNetworkPush;
@@ -53,6 +55,25 @@ final class TsSupervisor {
                         continue;
                     }
                     File stateDir = new File(svc.getFilesDir(), "tsnet-state");
+                    if (Prefs.isPendingTsReset(svc)) {
+                        boolean authCleared = svc.getSharedPreferences(Prefs.PREFS, Context.MODE_PRIVATE)
+                                .edit().remove(Prefs.KEY_AUTHKEY).commit();
+                        boolean stateCleared = clearTailscaleState(stateDir);
+                        boolean flagCleared = authCleared && stateCleared && Prefs.setPendingTsReset(svc, false);
+                        Log.i(TAG, "Cleared Tailscale node state (authCleared=" + authCleared
+                                + " stateCleared=" + stateCleared + " flagCleared=" + flagCleared + ")");
+                        if (!flagCleared) {
+                            BridgeState.update(bs -> {
+                                bs.funnelReady = false;
+                                bs.tsOnline = false;
+                                bs.authUrl = "";
+                                bs.tsStartError = TsEvents.ERR_RESET_FAILED;
+                            });
+                            svc.updateStatus(svc.getString(R.string.status_reset_tailscale_failed));
+                            BridgeService.sleepMs(5000);
+                            continue;
+                        }
+                    }
                     if (!stateDir.exists()) stateDir.mkdirs();
 
                     SharedPreferences sp = svc.getSharedPreferences(Prefs.PREFS, Context.MODE_PRIVATE);
@@ -99,7 +120,17 @@ final class TsSupervisor {
                     svc.updateStatus(svc.getString(R.string.status_starting_hostname, hostname));
                     Log.i(TAG, "Launching " + bin.getAbsolutePath() + " hostname=" + hostname + " mode=" + mode);
                     Process proc = pb.start();
-                    tsProcess = proc;
+                    boolean abortForReset;
+                    synchronized (tsProcessLock) {
+                        tsProcess = proc;
+                        abortForReset = Prefs.isPendingTsReset(svc);
+                        if (abortForReset) {
+                            try {
+                                proc.destroy();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
 
                     try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                         String line;
@@ -116,31 +147,78 @@ final class TsSupervisor {
                         }
                     }
                     int code = proc.waitFor();
+                    synchronized (tsProcessLock) {
+                        if (tsProcess == proc) tsProcess = null;
+                    }
                     BridgeState.update(bs -> {
                         bs.funnelReady = false;
                         bs.certProvisioning = false;
                         bs.certProvisioningSince = 0L;
                         bs.certError = "";
                     });
+                    if (abortForReset || Prefs.isPendingTsReset(svc)) {
+                        continue;
+                    }
                     svc.updateStatus(svc.getString(R.string.status_ts_stopped, code));
                 } catch (Exception e) {
                     BridgeState.update(bs -> bs.funnelReady = false);
                     Log.e(TAG, "tsfunnel supervisor error", e);
                     svc.updateStatus(svc.getString(R.string.status_supervisor_error, e.getMessage()));
                 }
-                BridgeService.sleepMs(3000);
+                if (!Prefs.isPendingTsReset(svc)) {
+                    BridgeService.sleepMs(3000);
+                }
             }
         });
         t.setDaemon(true);
         t.start();
     }
 
+    void resetTsStateAndRestart() {
+        restartTsProcess();
+    }
+
+    /**
+     * Deletes tsnet's own node state (machine keys, cached TLS certs, etc.)
+     * inside {@code stateDir} while preserving DroidPod's OAuth client/token
+     * and pairing-lockout store ({@code mcp-state.json} and its backups).
+     */
+    static boolean clearTailscaleState(File stateDir) {
+        if (stateDir == null || !stateDir.exists() || !stateDir.isDirectory()) return true;
+        File[] children = stateDir.listFiles();
+        if (children == null) return false;
+        boolean ok = true;
+        for (File child : children) {
+            if (isMcpStateFile(child.getName())) continue;
+            if (!deleteRecursively(child)) ok = false;
+        }
+        return ok;
+    }
+
+    static boolean isMcpStateFile(String name) {
+        return "mcp-state.json".equals(name) || name.startsWith("mcp-state.json.");
+    }
+
+    private static boolean deleteRecursively(File f) {
+        if (f.isDirectory() && !Files.isSymbolicLink(f.toPath())) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    if (!deleteRecursively(child)) return false;
+                }
+            }
+        }
+        return f.delete() || !f.exists();
+    }
+
     void restartTsProcess() {
-        Process p = tsProcess;
-        if (p != null) {
-            try {
-                p.destroy();
-            } catch (Exception ignored) {
+        synchronized (tsProcessLock) {
+            Process p = tsProcess;
+            if (p != null) {
+                try {
+                    p.destroy();
+                } catch (Exception ignored) {
+                }
             }
         }
     }
