@@ -47,6 +47,7 @@
   "device_declined_body": "Puedes cerrar esta página.",
   "device_approved_title": "Solicitud aprobada",
   "device_approved_body": "Vuelve a tu agente para confirmar la conexión. Puedes cerrar esta página.",
+  "device_approved_star": "Dar una estrella a DroidPod en GitHub",
   "owner_page_title": "Propietario de DroidPod",
   "footer_owner": "Sesión del propietario · iniciada con el código de emparejamiento",
   "owner_login_heading": "Inicia sesión como propietario del teléfono",

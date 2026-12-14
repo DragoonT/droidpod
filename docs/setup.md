@@ -106,6 +106,8 @@ to call `phone_status` and suggest three tasks. The agent can wake the display o
 devices, but you must unlock a locked phone yourself. With control access, unlock the phone and ask
 *"Open Calculator on my phone, calculate 123 × 456 and read back the result."* Expect **56,088**.
 
+Once everything works, consider starring [DroidPod on GitHub](https://github.com/HyunSeob/droidpod) if you find it useful.
+
 ### If setup stalls
 
 - **“This client is not registered with DroidPod.”** The phone did not recognize the connector’s

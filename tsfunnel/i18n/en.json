@@ -47,6 +47,7 @@
   "device_declined_body": "You can close this page.",
   "device_approved_title": "Request approved",
   "device_approved_body": "Return to your agent to confirm the connection. You can close this page.",
+  "device_approved_star": "Star DroidPod on GitHub",
   "owner_page_title": "DroidPod owner",
   "footer_owner": "Owner session · signed in with the pairing code",
   "owner_login_heading": "Sign in as the phone's owner",

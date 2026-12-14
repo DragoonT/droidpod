@@ -47,6 +47,7 @@
   "device_declined_body": "你可以关闭此页面。",
   "device_approved_title": "请求已批准",
   "device_approved_body": "返回你的智能体以确认连接。你可以关闭此页面。",
+  "device_approved_star": "在 GitHub 上为 DroidPod 点星",
   "owner_page_title": "DroidPod 所有者",
   "footer_owner": "所有者会话 · 已用配对码登录",
   "owner_login_heading": "以手机所有者身份登录",

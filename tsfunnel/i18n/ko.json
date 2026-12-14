@@ -47,6 +47,7 @@
   "device_declined_body": "이 페이지를 닫으셔도 됩니다.",
   "device_approved_title": "요청 승인됨",
   "device_approved_body": "에이전트로 돌아가 연결을 확인하세요. 이 페이지를 닫으셔도 됩니다.",
+  "device_approved_star": "GitHub에서 DroidPod 스타 남기기",
   "owner_page_title": "DroidPod 소유자",
   "footer_owner": "소유자 세션 · 페어링 코드로 로그인함",
   "owner_login_heading": "휴대폰 소유자로 로그인",

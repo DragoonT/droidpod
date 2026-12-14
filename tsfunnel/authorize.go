@@ -330,8 +330,13 @@ input[type=text]:focus{outline:2px solid #3fb950;outline-offset:1px;border-color
 button{width:100%;margin-top:18px;padding:13px 16px;min-height:48px;border-radius:10px;border:0;background:#1f7a31;color:#fff;font-weight:600;font-size:15px;cursor:pointer;transition:background-color .12s ease}
 button:hover{background:#196829}
 button:focus-visible{outline:2px solid #56d364;outline-offset:2px}
+.star{margin-top:16px}
+.star a{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:8px;border:1px solid #2a3038;background:#141619;color:#e6edf3;font-size:13px;font-weight:500;text-decoration:none;transition:border-color .12s ease,color .12s ease}
+.star a:hover{border-color:#3fb950;color:#fff}
+.star a:focus-visible{outline:2px solid #56d364;outline-offset:2px}
+.star svg{flex:none;color:#e3b341}
 .foot{margin-top:16px;padding-top:12px;border-top:1px solid #2a3038;font-size:12px;color:#8b96a3;text-align:center}
-@media (prefers-reduced-motion:reduce){button{transition:none}}
+@media (prefers-reduced-motion:reduce){button,.star a{transition:none}}
 </style></head><body><main class="card">
 `
 
