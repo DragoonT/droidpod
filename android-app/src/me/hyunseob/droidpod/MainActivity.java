@@ -129,6 +129,7 @@ public class MainActivity extends Activity {
     private TextView statusTitle;
     private TextView statusDetail;
     private Button statusActionBtn;
+    private MainUi.Action statusButtonAction;
     private LinearLayout warningBanner;
     private TextView warningText;
     private Button warningActionBtn;
@@ -438,11 +439,7 @@ public class MainActivity extends Activity {
         statusCol.addView(titleRow);
         statusCol.addView(statusDetail, topMargin(3));
 
-        statusActionBtn = button(getString(R.string.action_pause), false);
         statusBanner.addView(statusCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        LinearLayout.LayoutParams alp = wrap();
-        alp.leftMargin = dp(12);
-        statusBanner.addView(statusActionBtn, alp);
         container.addView(statusBanner);
 
         // 2) Inline Warning Banner (shown only if a permission/service drops after setup)
@@ -881,10 +878,7 @@ public class MainActivity extends Activity {
         statusTitle.setTextColor(textOf(ui.titleTone));
         setText(statusTitle, ui.statusTitle);
         setText(statusDetail, ui.statusDetail);
-        setText(statusActionBtn, ui.statusAction);
-        styleButton(statusActionBtn, ui.statusPrimary);
-        Runnable statusRun = runner(ui.statusRun);
-        statusActionBtn.setOnClickListener(v -> statusRun.run());
+        bindStatusAction(ui);
 
         // Home warning banner when a permission drops, Tailscale key expiry is
         // close, or Android killed the app.
@@ -964,6 +958,31 @@ public class MainActivity extends Activity {
                 getString(R.string.action_allow), false, this::requestBatteryExemption, null, null);
         bindStep(settingsSteps[4], ui.tsState, !ui.live,
                 ui.tsTitle, ui.tsDesc, ui.tsAction, ui.tsPrimary, tsRun, ui.tsSubDone, ui.tsSubProgress);
+    }
+
+    private void bindStatusAction(MainUi ui) {
+        MainUi.Action next = ui.statusRun;
+        if (statusButtonAction != null && statusButtonAction.act == next.act
+                && TextUtils.equals(statusButtonAction.url, next.url)) {
+            setText(statusActionBtn, ui.statusAction);
+            styleButton(statusActionBtn, ui.statusPrimary);
+            return;
+        }
+
+        // A refresh can land between touch-down and the click. Never give an
+        // existing touch target a different action, especially Pause → Resume.
+        if (statusActionBtn != null) {
+            statusActionBtn.setOnClickListener(null);
+            statusActionBtn.cancelPendingInputEvents();
+            statusBanner.removeView(statusActionBtn);
+        }
+        statusButtonAction = next;
+        statusActionBtn = button(ui.statusAction, ui.statusPrimary);
+        Runnable run = runner(next);
+        statusActionBtn.setOnClickListener(v -> run.run());
+        LinearLayout.LayoutParams lp = wrap();
+        lp.leftMargin = dp(12);
+        statusBanner.addView(statusActionBtn, lp);
     }
 
     /** What a tap on a button {@link MainUi} described does. Null when there is nothing to tap. */
