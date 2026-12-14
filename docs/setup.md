@@ -4,7 +4,9 @@
 
 ## Quick start
 
-You need an arm64 phone on Android 9 or newer and a free [Tailscale](https://tailscale.com) account.
+You need Android 9 or newer and a free [Tailscale](https://tailscale.com) account.
+The release APK requires a 64-bit ARM version of Android (`arm64-v8a`). For 32-bit ARM
+(`armeabi-v7a`), [build the APK from source](development.md#build-from-source).
 A spare phone is strongly recommended; see [Security and privacy](security.md).
 
 ### 1. Install the APK
@@ -102,6 +104,23 @@ to call `phone_status` and suggest three tasks. The agent can wake the display o
 devices, but you must unlock a locked phone yourself. With control access, unlock the phone and ask
 *"Open Calculator on my phone, calculate 123 × 456 and read back the result."* Expect **56,088**.
 
+### If setup stalls
+
+- **“This client is not registered with DroidPod.”** The phone did not recognize the connector’s
+  client ID. This check happens before the pairing code is checked. Compare the connector’s MCP URL
+  with the current one on the phone, including any hostname suffix. Remove the existing connection from
+  the client and add the URL again to start a new registration. If it still fails, report the client
+  and app versions and the exact error text, not the consent URL, pairing code or tokens.
+- **“Could not pick an IPv6 address: no IP available.”** Check whether the phone appeared in the
+  Tailscale admin console. If not, retry sign-in before changing any Funnel settings. If the error
+  persists, note the Android version and whether the device appeared. The error alone does not
+  establish that local state is stale. Clearing app storage also removes local client registrations
+  and sign-in state, so it is not a routine troubleshooting step.
+- **Paired but missing access.** Pairing does not grant Android permissions. Open **Settings →
+  System checks** in DroidPod and [review all five checks](#3-grant-the-permissions). In particular,
+  **Notifications** and **Notification access** are different settings. After restoring the permissions
+  you need, ask the paired client to run `phone_status` again.
+
 ## Network mode: Public Funnel or Tailnet Only
 
 The **Settings → Network** card in the app has a two-way switch. Both modes serve the same MCP URL with the same
@@ -130,7 +149,12 @@ is a public one.
 | **OS** | Android 17 (API 37), AOSP-based crDroid |
 | **How** | Every tool and protection exercised over the public Funnel endpoint with a scripted OAuth 2.0 + MCP client; both network modes switched back and forth; webhook deliveries received and signature-checked on another tailnet device |
 
-That is the only configuration verified so far. Things to expect elsewhere:
+That is the only configuration verified by the project so far. A [community report](https://github.com/HyunSeob/droidpod/issues/6)
+for DroidPod v0.7.1 on a moto g (2026) running Android 16 describes successful status checks, notification
+access and Calculator control over Public Funnel after setup issues. The reporter paired after manual
+registration, not through the hosted connector’s automatic registration flow.
+
+Things to expect elsewhere:
 
 - **Battery managers.** MIUI / HyperOS, One UI, ColorOS and others kill background apps far more
   aggressively than AOSP. Besides the in-app battery step you may need the vendor's own switches
@@ -138,9 +162,10 @@ That is the only configuration verified so far. Things to expect elsewhere:
   lists them per manufacturer.
 - **Waking the screen** from a background service works on the tested ROM; some devices refuse it, in
   which case tools answer `wake_failed`.
-- **arm64 only.** There is no x86 or 32-bit build, so most emulators will not run it.
+- **CPU architectures.** Releases include only the `arm64-v8a` APK. CI also builds and checks an
+  `armeabi-v7a` APK for 32-bit ARM. The build script does not support x86 or x86_64.
 - **Older Android.** The minimum is Android 9; screenshots need Android 11, and reading a field's IME action
-  needs Android 13. Versions below 17 are untested.
+  needs Android 13. Versions below 17 have not been tested by the project.
 
 Reports from other devices, good or bad, are very welcome.
 

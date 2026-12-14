@@ -151,6 +151,8 @@
 
     <string name="guard_title">Protect sensitive apps</string>
     <string name="guard_desc">Blocks banking, 2FA authenticators, password managers, and wallets</string>
+    <string name="keep_screen_on_title">Keep screen on while controlling</string>
+    <string name="keep_screen_on_detail">Keeps an unlocked screen on for up to 30 seconds after each control action. Reading does not extend it. Pause releases it immediately.</string>
     <string name="overlay_title">Control indicator</string>
     <string name="overlay_desc">Shows a glowing screen border, a status label, and a cursor that glides to each tap and swipe while an agent is in control. Inputs wait up to 0.3 s for the cursor.</string>
     <string name="overlay_controlling">%1$s is controlling</string>
