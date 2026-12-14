@@ -145,9 +145,10 @@ and can request a screenshot when it needs visual context.
   and press Volume Down twice within 0.4 seconds. Check for the pause notice before relying on it.
   Volume still changes. Repeating the shortcut never resumes access; use **Resume** in DroidPod.
   Pausing blocks further input, but cannot undo an action already sent to Android.
-  The shortcut is off by default. It asks Android for accessibility key events, ignores other keys
-  and never consumes them. Key delivery varies by device and accessibility settings. Keep the
-  on-screen **Pause** button as a fallback.
+  The shortcut is off by default. DroidPod declares its ability to request key events, so older
+  Android versions may warn about observing keys even when the shortcut is off. DroidPod only
+  requests events when enabled, ignores other keys and never consumes them. Delivery with the
+  screen off is not guaranteed. Test it on your device and keep the on-screen **Pause** as a fallback.
 - **Know the guard’s limits.** Sensitive App Guard blocks known banking, authentication
   and password manager apps by default. It cannot identify a banking website in a browser.
 - **Webhooks are optional.** Enabling one sends notification content to the destination you configure.
@@ -178,6 +179,8 @@ See [tested devices](docs/setup.md#tested-on) and [other limitations](docs/setup
 Reports from other phones are especially useful. [Open an issue](https://github.com/HyunSeob/droidpod/issues)
 with the device model, Android version, network mode and steps to reproduce the problem.
 Remove pairing codes, tokens and private notification content before sharing logs or screenshots.
+
+Translations of the Android app UI, OAuth consent pages, and website are also welcome — see [TRANSLATING.md](TRANSLATING.md).
 
 Please report vulnerabilities through a private GitHub security advisory, as described in [SECURITY.md](SECURITY.md).
 

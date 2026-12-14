@@ -71,6 +71,16 @@ public class HardwarePauseTest {
     }
 
     @Test
+    public void unrelatedKeysAreIgnoredAndPassedThrough() {
+        Prefs.setHardwarePause(service, true);
+        for (long at : new long[] {1000, 1200}) {
+            assertFalse(service.onKeyEvent(new KeyEvent(at, at, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_UP, 0)));
+            assertFalse(service.onKeyEvent(new KeyEvent(at, at + 30, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_VOLUME_UP, 0)));
+        }
+        assertFalse(Prefs.isPaused(service));
+    }
+
+    @Test
     public void queuedInputDoesNotCrossAPauseOrStartWhilePaused() {
         Runnable verifyBlocked = () -> {
             assertTrue(InputPauseGuard.blocked(service));

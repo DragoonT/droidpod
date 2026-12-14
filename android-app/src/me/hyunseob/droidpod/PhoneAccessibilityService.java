@@ -137,7 +137,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if (volumePause.press(event.getDeviceId(), action == KeyEvent.ACTION_DOWN, event.getEventTime(),
                 event.isCanceled() || event.getRepeatCount() != 0)) {
             BridgeService.setPaused(this, true);
-            Toast.makeText(this, "Paused. Open DroidPod to resume remote access.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.toast_hardware_paused, Toast.LENGTH_SHORT).show();
         }
         return false;
     }
