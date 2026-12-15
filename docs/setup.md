@@ -94,8 +94,10 @@ Open the verification link on the same HTTPS host as the phone’s MCP URL. Matc
 (e.g. `ABCD-EFGH-JKLM`) against the one your agent shows. Review the permissions and enter the
 **six-digit phone code** only on that page. Decline unexpected requests. Return to the agent after
 approval. It checks for a token every five seconds and has ten minutes to finish. No local callback
-is needed. Device Flow defaults to read-only. To allow taps or replies, explicitly request
-`phone:control` when pairing and review the new permissions.
+is needed. If a client omits `scope` in Device Flow, the server defaults to read-only (`phone:read`).
+Clients requesting `phone:read phone:control` let you approve full access or narrow it to read-only
+on the consent page (older releases up to v0.7.1 do not show this selector; request `phone:read`
+directly or update DroidPod if you want read-only access).
 
 ### 6. Verify the connection
 
@@ -103,6 +105,8 @@ After pairing, tap **Copy first prompt** and paste it into the paired agent. It 
 to call `phone_status` and suggest three tasks. The agent can wake the display on supported
 devices, but you must unlock a locked phone yourself. With control access, unlock the phone and ask
 *"Open Calculator on my phone, calculate 123 × 456 and read back the result."* Expect **56,088**.
+
+Once everything works, consider starring [DroidPod on GitHub](https://github.com/HyunSeob/droidpod) if you find it useful.
 
 ### If setup stalls
 
@@ -113,13 +117,17 @@ devices, but you must unlock a locked phone yourself. With control access, unloc
   and app versions and the exact error text, not the consent URL, pairing code or tokens.
 - **“Could not pick an IPv6 address: no IP available.”** Check whether the phone appeared in the
   Tailscale admin console. If not, retry sign-in before changing any Funnel settings. If the error
-  persists, note the Android version and whether the device appeared. The error alone does not
-  establish that local state is stale. Clearing app storage also removes local client registrations
-  and sign-in state, so it is not a routine troubleshooting step.
-- **Paired but missing access.** Pairing does not grant Android permissions. Open **Settings →
-  System checks** in DroidPod and [review all five checks](#3-grant-the-permissions). In particular,
-  **Notifications** and **Notification access** are different settings. After restoring the permissions
-  you need, ask the paired client to run `phone_status` again.
+  persists, open **Settings → Network → Reset** in DroidPod to clear local Tailscale sign-in state
+  and cached certificates without clearing Android permissions or paired clients (if the device
+  already appears in the Tailscale admin console, remove it there first to avoid a `-1` hostname
+  suffix). Avoid Android’s **Clear storage**, which also revokes Accessibility and Notification
+  access.
+- **Paired but missing access.** Pairing does not grant Android permissions. The first-run setup
+  checklist stays visible until all five checks are ready (unless you choose **Continue without
+  all permissions** once Tailscale is live), and any missing permissions stay listed on the **Home**
+  tab and under **Settings → System checks**. In particular, **Notifications** and **Notification
+  access** are different settings. After restoring the permissions you need, ask the paired client
+  to run `phone_status` again.
 
 ## Network mode: Public Funnel or Tailnet Only
 

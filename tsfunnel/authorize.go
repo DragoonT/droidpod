@@ -277,6 +277,7 @@ type consentData struct {
 	CodeChallenge       string
 	CodeChallengeMethod string
 	Scope               string
+	ReadOnly            bool
 	Error               string
 	Fatal               bool
 }
@@ -311,6 +312,16 @@ dt{color:#9aa4b0;font-size:12px;margin-bottom:2px}
 dd{margin:0 0 10px;color:#e6edf3;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
 dd:last-child{margin-bottom:0}
 label{display:block;font-size:13px;font-weight:600;color:#e6edf3;margin-bottom:8px}
+fieldset.scopes{border:0;margin:0 0 18px;padding:0}
+fieldset.scopes legend{font-size:13px;font-weight:600;color:#e6edf3;margin-bottom:8px;padding:0}
+.opt{display:flex;gap:10px;align-items:flex-start;padding:11px 12px;border:1px solid #2a3038;border-radius:10px;background:#141619;cursor:pointer;margin-bottom:8px;font-weight:400;transition:border-color .12s ease,background-color .12s ease}
+.opt:last-child{margin-bottom:0}
+.opt:hover{border-color:#3b434f}
+.opt:has(input:checked){border-color:#3fb950;background:rgba(63,185,80,.08)}
+.opt input[type=radio]{margin:3px 0 0;width:16px;height:16px;flex:none;accent-color:#3fb950}
+.opt-t{display:block;font-size:13.5px;font-weight:600;color:#f1f3f5;line-height:1.35}
+.opt-d{display:block;font-size:12px;color:#9aa4b0;margin-top:2px;line-height:1.45}
+.opt code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#8b96a3;margin-left:6px;font-weight:400}
 input[type=text]{width:100%;padding:14px;border-radius:10px;border:1px solid #353d47;background:#141619;color:#f1f3f5;caret-color:#3fb950;font:700 26px ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;letter-spacing:.26em;text-align:center}
 input[type=text]::placeholder{color:#8b96a3}
 input[type=text]:focus{outline:2px solid #3fb950;outline-offset:1px;border-color:transparent}
@@ -319,8 +330,13 @@ input[type=text]:focus{outline:2px solid #3fb950;outline-offset:1px;border-color
 button{width:100%;margin-top:18px;padding:13px 16px;min-height:48px;border-radius:10px;border:0;background:#1f7a31;color:#fff;font-weight:600;font-size:15px;cursor:pointer;transition:background-color .12s ease}
 button:hover{background:#196829}
 button:focus-visible{outline:2px solid #56d364;outline-offset:2px}
+.star{margin-top:16px}
+.star a{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:8px;border:1px solid #2a3038;background:#141619;color:#e6edf3;font-size:13px;font-weight:500;text-decoration:none;transition:border-color .12s ease,color .12s ease}
+.star a:hover{border-color:#3fb950;color:#fff}
+.star a:focus-visible{outline:2px solid #56d364;outline-offset:2px}
+.star svg{flex:none;color:#e3b341}
 .foot{margin-top:16px;padding-top:12px;border-top:1px solid #2a3038;font-size:12px;color:#8b96a3;text-align:center}
-@media (prefers-reduced-motion:reduce){button{transition:none}}
+@media (prefers-reduced-motion:reduce){button,.star a{transition:none}}
 </style></head><body><main class="card">
 `
 
@@ -384,9 +400,25 @@ func renderConsent(w http.ResponseWriter, status int, cat *catalog, d consentDat
 				b.WriteString(`<input type="hidden" name="` + f[0] + `" value="` + esc(f[1]) + `">` + "\n")
 			}
 		}
+		if scopeAllowsControl(d.Scope) {
+			fullChecked, readChecked := " checked", ""
+			if d.ReadOnly {
+				fullChecked, readChecked = "", " checked"
+			}
+			b.WriteString(`<fieldset class="scopes"><legend>` + esc(cat.T("scope_choose_label")) + `</legend>`)
+			b.WriteString(`<label class="opt"><input type="radio" name="grant_scope" value="` + scopeFull + `"` + fullChecked + `><span><span class="opt-t">` + esc(cat.T("scope_full_title")) + `<code>` + scopeFull + `</code></span><span class="opt-d">` + esc(cat.T("scope_full_desc")) + `</span></span></label>`)
+			b.WriteString(`<label class="opt"><input type="radio" name="grant_scope" value="` + scopeRead + `"` + readChecked + `><span><span class="opt-t">` + esc(cat.T("scope_read_title")) + `<code>` + scopeRead + `</code></span><span class="opt-d">` + esc(cat.T("scope_read_desc")) + `</span></span></label>`)
+			b.WriteString(`</fieldset>` + "\n")
+		}
+		autofocus := ""
+		if d.Error != "" {
+			autofocus = " autofocus"
+		}
 		b.WriteString(`<label for="pairing_code">` + esc(cat.T("label_pairing_code")) + `</label>
-<input type="text" id="pairing_code" name="pairing_code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" placeholder="000 000" required autofocus>
+<input type="text" id="pairing_code" name="pairing_code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" placeholder="000 000" required` + autofocus + `>
 <p class="hint">` + esc(cat.T("pairing_code_hint")) + `</p>
+<label style="display:flex;gap:10px;align-items:flex-start;font-weight:400;margin-top:16px"><input type="checkbox" name="remember_owner" value="1" style="margin-top:2px;width:18px;height:18px;flex:none;accent-color:#3fb950"><span>` + esc(cat.T("remember_owner_label")) + `</span></label>
+<p class="hint">` + esc(cat.T("remember_owner_hint")) + `</p>
 <button type="submit">` + esc(cat.T("btn_approve")) + `</button>`)
 		if d.UserCode != "" {
 			b.WriteString(`<button style="background:#353d47" name="deny" value="1" formnovalidate>` + esc(cat.T("btn_decline")) + `</button>`)
@@ -499,7 +531,10 @@ func (a *App) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 	}
-	_ = r.ParseForm()
+	if err := r.ParseForm(); err != nil || len(r.Form["scope"]) > 1 || len(r.PostForm["grant_scope"]) > 1 {
+		renderConsent(w, http.StatusBadRequest, cat, consentData{Fatal: true, Error: cat.T("err_body_unreadable")})
+		return
+	}
 	d := consentData{
 		ClientID:            r.Form.Get("client_id"),
 		RedirectURI:         r.Form.Get("redirect_uri"),
@@ -552,8 +587,22 @@ func (a *App) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	granted, ok := resolveGrantedScope(d.Scope, r.PostForm.Get("grant_scope"))
+	if !ok {
+		renderConsent(w, http.StatusBadRequest, cat, consentData{Fatal: true, Error: cat.T("err_body_unreadable")})
+		return
+	}
+	d.ReadOnly = scopeAllowsControl(d.Scope) && granted == scopeRead
+
 	if !a.approvePairing(w, cat, d, r.PostForm.Get("pairing_code")) {
 		return
+	}
+	// Only when the owner asked for it does this browser stay signed in as
+	// the owner (/approve). The box is unticked by default: a
+	// browser on the phone itself must never hold the cookie, since an agent
+	// driving the phone could then approve its own requests.
+	if r.PostForm.Get("remember_owner") == "1" {
+		a.issueOwnerSession(w, r, "oauth")
 	}
 
 	u, err := url.Parse(d.RedirectURI)
@@ -567,7 +616,7 @@ func (a *App) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		ClientID:      d.ClientID,
 		RedirectURI:   d.RedirectURI,
 		CodeChallenge: d.CodeChallenge,
-		Scope:         d.Scope,
+		Scope:         granted,
 		ExpiresAt:     a.now().Add(authCodeTTL).UnixMilli(),
 	}
 	a.mu.Unlock()

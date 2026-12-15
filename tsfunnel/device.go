@@ -133,7 +133,7 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		form, err = url.ParseQuery(string(raw))
-		if err != nil {
+		if err != nil || len(form["user_code"]) > 1 || len(form["grant_scope"]) > 1 || len(form["deny"]) > 1 {
 			devicePage(w, 400, cat, cat.T("device_err_invalid_title"), esc(cat.T("device_err_try_again")))
 			return
 		}
@@ -169,8 +169,17 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deny := form.Get("deny") == "1"
-	if !deny && !a.approvePairing(w, cat, d, form.Get("pairing_code")) {
-		return
+	chosenScope := form.Get("grant_scope")
+	if !deny {
+		granted, ok := resolveGrantedScope(d.Scope, chosenScope)
+		if !ok {
+			devicePage(w, 400, cat, cat.T("device_err_invalid_title"), esc(cat.T("device_err_try_again")))
+			return
+		}
+		d.ReadOnly = scopeAllowsControl(d.Scope) && granted == scopeRead
+		if !a.approvePairing(w, cat, d, form.Get("pairing_code")) {
+			return
+		}
 	}
 
 	// The phone RPC can overlap expiry, revocation or another decision.
@@ -181,13 +190,30 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 		invalid()
 		return
 	}
+	if !deny {
+		granted, ok := resolveGrantedScope(g.scope, chosenScope)
+		if !ok {
+			a.mu.Unlock()
+			devicePage(w, 400, cat, cat.T("device_err_invalid_title"), esc(cat.T("device_err_try_again")))
+			return
+		}
+		g.scope = granted
+	}
 	g.approved, g.denied = !deny, deny
 	a.mu.Unlock()
+	if !deny && form.Get("remember_owner") == "1" {
+		// See handleAuthorize: only on the owner's explicit opt-in.
+		a.issueOwnerSession(w, r, "device")
+	}
 	if deny {
-		devicePage(w, 200, cat, cat.T("device_declined_title"), esc(cat.T("device_declined_body")))
+		devicePage(w, 200, cat, cat.T("device_declined_title"), "<p>"+esc(cat.T("device_declined_body"))+"</p>")
 		return
 	}
-	devicePage(w, 200, cat, cat.T("device_approved_title"), esc(cat.T("device_approved_body")))
+	const starIcon = `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>`
+	body := `<p>` + esc(cat.T("device_approved_body")) + `</p>` +
+		`<p class="star"><a href="https://github.com/HyunSeob/droidpod" target="_blank" rel="noopener noreferrer">` +
+		starIcon + esc(cat.T("device_approved_star")) + `</a></p>`
+	devicePage(w, 200, cat, cat.T("device_approved_title"), body)
 }
 
 func (a *App) exchangeDevice(w http.ResponseWriter, r *http.Request, form url.Values) {

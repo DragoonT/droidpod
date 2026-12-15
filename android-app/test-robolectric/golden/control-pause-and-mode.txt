@@ -1,6 +1,7 @@
 == pause and resume, the service not running
 > pause
   state clientCount: -1 -> 0
+  state ownerSessionCount: -1 -> 0
   pref input_pause_epoch: null -> 1
   pref paused: null -> true
   sent to tsfunnel: GET /control/status
