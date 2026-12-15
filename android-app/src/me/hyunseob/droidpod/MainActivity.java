@@ -36,14 +36,18 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -150,6 +154,7 @@ public class MainActivity extends Activity {
     private Button setupPromptButton;
     private Button firstPromptButton;
     private TextView clientsText;
+    private TextView activityText;
     private Button revokeButton;
     private LinearLayout clientsListBox;
     private String lastClientsSignature = "";
@@ -163,6 +168,8 @@ public class MainActivity extends Activity {
     private EditText hostInput;
     /** The confirmation for settings that arrived by intent, while it is showing. */
     private AlertDialog pendingSetupDialog;
+    /** The activity log, or the question before it is cleared. */
+    private AlertDialog activityDialog;
     private TextView webhookBadge;
     private EditText webhookUrlInput;
     private EditText webhookSecretInput;
@@ -191,6 +198,7 @@ public class MainActivity extends Activity {
         // The recents thumbnail would show the pairing code to anything that
         // can capture the screen while the app switcher is open.
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
+        else if (Build.VERSION.SDK_INT >= 30) secure(getWindow());
 
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -257,9 +265,19 @@ public class MainActivity extends Activity {
         updateUi();
     }
 
+    /**
+     * Keeps a window out of the recents thumbnail on Android 11 and 12, which
+     * have no setRecentsScreenshotEnabled but do let a remote client take a
+     * screenshot. It also stops the owner's own screenshots of it.
+     */
+    private static void secure(Window w) {
+        w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+
     @Override
     protected void onDestroy() {
         if (pendingSetupDialog != null) pendingSetupDialog.dismiss();
+        if (activityDialog != null) activityDialog.dismiss();
         super.onDestroy();
         syncBackCallback(false);
     }
@@ -647,6 +665,15 @@ public class MainActivity extends Activity {
         overlaySwitch.setContentDescription(getString(R.string.overlay_title));
         accessCard.addView(settingRow(getString(R.string.overlay_title), overlayDesc, overlaySwitch), topMargin(14));
 
+        addDivider(accessCard, 14);
+
+        activityText = text("", 12, TEXT_DIM, false);
+        activityText.setLineSpacing(dp(2), 1f);
+        activityText.setId(R.id.activity_log);
+        TextView viewActivity = inlineAction(getString(R.string.action_view), BLUE, true);
+        viewActivity.setOnClickListener(v -> showActivity());
+        accessCard.addView(settingRow(getString(R.string.activity_title), activityText, viewActivity), topMargin(14));
+
         container.addView(accessCard, topMargin(14));
         return container;
     }
@@ -972,6 +999,8 @@ public class MainActivity extends Activity {
         setText(clientsText, ui.clientsText);
         setEnabled(revokeButton, ui.canRevoke);
         renderClientsList(ui.clientList);
+        setText(activityText, ui.st.activityLastAt <= 0L ? getString(R.string.activity_desc)
+                : getString(R.string.activity_last, formatDateTime(ui.st.activityLastAt), ui.st.activityLastClient));
         if (guardSwitch.isChecked() != ui.guardOn) {
             guardSwitch.setChecked(ui.guardOn);
         }
@@ -1293,12 +1322,15 @@ public class MainActivity extends Activity {
     private String formatClientMeta(BridgeState.ConnectedClient c) {
         String id = shortClientId(c.clientId);
         if (c.createdAt <= 0L) return id;
+        return getString(R.string.clients_paired_meta, formatDateTime(c.createdAt * 1000L), id);
+    }
+
+    private String formatDateTime(long unixMs) {
         Locale locale = getResources().getConfiguration().getLocales().get(0);
         String pattern = Locale.ENGLISH.getLanguage().equals(locale.getLanguage())
                 ? "MMM d, HH:mm"
                 : android.text.format.DateFormat.getBestDateTimePattern(locale, "MMMdHm");
-        String date = new SimpleDateFormat(pattern, locale).format(new Date(c.createdAt * 1000L));
-        return getString(R.string.clients_paired_meta, date, id);
+        return new SimpleDateFormat(pattern, locale).format(new Date(unixMs));
     }
 
     private static String shortClientId(String id) {
@@ -1335,6 +1367,123 @@ public class MainActivity extends Activity {
                 updateUi();
             });
         }, "droidpod-revoke-one").start();
+    }
+
+    // ---- Recent activity ----------------------------------------------------
+
+    /** Opens the activity log. It is read from tsfunnel each time, never kept in the app. */
+    private void showActivity() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        // Keeps the list out of what remote clients read; see isActivityLogNode.
+        box.setId(R.id.activity_log);
+        TextView note = text(getString(R.string.activity_note), 12, TEXT_DIM, false);
+        note.setLineSpacing(dp(2), 1f);
+        note.setPadding(dp(24), dp(8), dp(24), dp(10));
+        box.addView(note);
+        TextView message = text(getString(R.string.activity_loading), 14, TEXT, false);
+        message.setPadding(dp(24), dp(10), dp(24), dp(16));
+        box.addView(message);
+        ListView list = new ListView(this);
+        list.setDivider(new ColorDrawable(STROKE));
+        list.setDividerHeight(dp(1));
+        list.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        list.setVisibility(View.GONE);
+        box.addView(list);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.activity_title)
+                .setView(box)
+                .setPositiveButton(R.string.action_close, null)
+                .setNegativeButton(R.string.action_clear, (d, w) -> confirmClearActivity())
+                .create();
+        if (Build.VERSION.SDK_INT >= 30 && Build.VERSION.SDK_INT < 33) secure(dialog.getWindow());
+        dialog.show();
+        activityDialog = dialog;
+        Button clear = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+        clear.setEnabled(false);
+        new Thread(() -> {
+            List<ActivityLog.Entry> entries = null;
+            try {
+                entries = ControlClient.activity();
+            } catch (Exception e) {
+                // Told apart from an empty log below.
+            }
+            final List<ActivityLog.Entry> loaded = entries;
+            runOnUiThread(() -> {
+                if (!dialog.isShowing()) return;
+                if (loaded == null || loaded.isEmpty()) {
+                    message.setText(loaded == null ? R.string.toast_script_unreachable : R.string.activity_empty);
+                    return;
+                }
+                message.setVisibility(View.GONE);
+                list.setAdapter(new ActivityAdapter(loaded));
+                list.setVisibility(View.VISIBLE);
+                clear.setEnabled(true);
+            });
+        }, "droidpod-activity").start();
+    }
+
+    private final class ActivityAdapter extends ArrayAdapter<ActivityLog.Entry> {
+        ActivityAdapter(List<ActivityLog.Entry> entries) {
+            super(MainActivity.this, 0, entries);
+        }
+
+        @Override
+        public boolean areAllItemsEnabled() {
+            return false;
+        }
+
+        @Override
+        public boolean isEnabled(int position) {
+            return false;
+        }
+
+        @Override
+        public View getView(int position, View reuse, ViewGroup parent) {
+            LinearLayout row = (LinearLayout) reuse;
+            if (row == null) {
+                row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(dp(24), dp(10), dp(24), dp(10));
+                row.addView(text("", 14, TEXT, true));
+                TextView meta = text("", 12, TEXT_DIM, false);
+                meta.setLineSpacing(dp(2), 1f);
+                row.addView(meta, topMargin(2));
+            }
+            ActivityLog.Entry e = getItem(position);
+            ((TextView) row.getChildAt(0)).setText(ActivityLog.title(MainActivity.this, e));
+            TextView meta = (TextView) row.getChildAt(1);
+            meta.setText(ActivityLog.meta(MainActivity.this, e, formatDateTime(e.lastAt)));
+            meta.setTextColor(e.isProblem() ? AMBER_TEXT : TEXT_DIM);
+            return row;
+        }
+    }
+
+    private void confirmClearActivity() {
+        activityDialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.dialog_clear_activity_title)
+                .setMessage(R.string.dialog_clear_activity_message)
+                .setNegativeButton(R.string.action_cancel, null)
+                .setPositiveButton(R.string.action_clear, (dialog, which) -> clearActivity())
+                .show();
+    }
+
+    private void clearActivity() {
+        new Thread(() -> {
+            int message;
+            try {
+                ControlClient.clearActivity();
+                message = R.string.toast_activity_cleared;
+            } catch (Exception e) {
+                message = R.string.toast_activity_clear_failed;
+            }
+            final int toast = message;
+            runOnUiThread(() -> {
+                Toast.makeText(getApplicationContext(), toast, Toast.LENGTH_LONG).show();
+                if (!isDestroyed()) updateUi();
+            });
+        }, "droidpod-activity-clear").start();
     }
 
     // ---- Scripts ------------------------------------------------------------
