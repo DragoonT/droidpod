@@ -154,8 +154,15 @@ func (a *App) handleRPC(ctx context.Context, msg map[string]any) (answer map[str
 			"result": map[string]any{
 				"protocolVersion": proto,
 				"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-				"serverInfo":      map[string]any{"name": "droidpod", "version": serverVersion},
-				"instructions":    mcpInstructions,
+				"serverInfo": map[string]any{
+					"name":        "droidpod",
+					"title":       serverTitle,
+					"version":     serverVersion,
+					"description": serverDescription,
+					"websiteUrl":  serverWebsiteURL,
+					"icons":       a.serverIcons(ctx),
+				},
+				"instructions": mcpInstructions,
 			},
 		}
 	case "tools/list":

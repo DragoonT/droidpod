@@ -330,6 +330,15 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/", "/health":
 		a.handleHealth(w, r)
 		return
+	case "/favicon.ico":
+		serveIcon(w, r, "image/x-icon", droidpodFaviconICO)
+		return
+	case "/favicon.png", "/icon.png", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png":
+		serveIcon(w, r, "image/png", droidpodIconPNG)
+		return
+	case "/favicon.svg", "/icon.svg":
+		serveIcon(w, r, "image/svg+xml", droidpodIconSVG)
+		return
 	case "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp":
 		a.handleResourceMetadata(w, r)
 		return

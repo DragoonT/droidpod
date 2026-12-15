@@ -10,8 +10,20 @@
     "instructions": "DroidPod drives a real Android phone. Input tools return `outcome`: `sent` (delivered once), `not_sent` (rejected before delivery; fix the `error_code`/`hint`, then retry) or `unknown` (may have been delivered: check the screen or `phone_status.last_actions` first, never blindly resend). Screens come as a compact tree, one line per node: `[node_id] Class \"text\" #res_id flags [l,t,r,b]`. Input tools already return the settled tree (`return_tree:false` skips it). A `node_id` is valid only for the latest tree; an old one fails with `stale_node`. Use `phone_wait` instead of polling and `phone_read_list` to collect a whole list. `phone_reply_notification` answers without opening the app; an `operation_id` makes retries idempotent. For multi-step flows run one JavaScript `phone_script` (or a saved `phone_run_script`); if it returns `approval_url`, give it to the user and retry with `approval_id`.",
     "protocolVersion": "2025-03-26",
     "serverInfo": {
+      "description": "Turn a spare Android phone into a remote MCP server. Read screens, operate apps, reply to alerts.",
+      "icons": [
+        {
+          "mimeType": "image/png",
+          "sizes": [
+            "512x512"
+          ],
+          "src": "https://hyunseob.github.io/droidpod/assets/droidpod-icon.png"
+        }
+      ],
       "name": "droidpod",
-      "version": "0.7.13"
+      "title": "DroidPod",
+      "version": "0.7.13",
+      "websiteUrl": "https://hyunseob.github.io/droidpod/"
     }
   }
 }

@@ -53,6 +53,8 @@ func (a *App) handleResourceMetadata(w http.ResponseWriter, r *http.Request) {
 	base := a.baseURL(r)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"resource":                 base + "/mcp",
+		"resource_name":            serverTitle,
+		"resource_documentation":   serverWebsiteURL,
 		"authorization_servers":    []string{base},
 		"bearer_methods_supported": []string{"header"},
 		"scopes_supported":         []string{"phone:read", "phone:control"},
@@ -64,6 +66,7 @@ func (a *App) handleServerMetadata(w http.ResponseWriter, r *http.Request) {
 	base := a.baseURL(r)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"issuer":                                base,
+		"service_documentation":                 serverWebsiteURL,
 		"device_authorization_endpoint":         base + "/oauth/device",
 		"authorization_endpoint":                base + "/oauth/authorize",
 		"token_endpoint":                        base + "/oauth/token",
@@ -285,7 +288,7 @@ func (a *App) serveMCPPost(w http.ResponseWriter, r *http.Request, caller rpcCal
 	}
 	// Revoke All, or Revoke on this client, cancels the request where it
 	// stands: a script in it stops, and no further batch item runs.
-	ctx, untrack := a.trackRun(withCaller(r.Context(), caller), caller.ClientID)
+	ctx, untrack := a.trackRun(withBaseURL(withCaller(r.Context(), caller), a.baseURL(r)), caller.ClientID)
 	defer untrack()
 	if a.callerRevoked(caller) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})

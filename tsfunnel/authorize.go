@@ -307,6 +307,9 @@ const consentHeadMid = `"><head><meta charset="utf-8">
 <title>`
 
 const consentHeadStyle = `</title>
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
 *{box-sizing:border-box}
 ::selection{background:rgba(63,185,80,.28);color:#f1f3f5}

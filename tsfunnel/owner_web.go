@@ -50,7 +50,7 @@ func writeOwnerPage(w http.ResponseWriter, status int, cat *catalog, heading, bo
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	w.WriteHeader(status)
 	page := ownerHeadHTML(cat, cat.T("owner_page_title")) + consentBrandMark + "<h1>" + esc(heading) + "</h1></div>\n" + body +
 		"\n<div class=\"foot\">" + esc(cat.T("footer_owner")) + "</div>\n</main></body></html>"
