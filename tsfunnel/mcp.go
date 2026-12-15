@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const serverVersion = "0.7.9"
+const serverVersion = "0.7.10"
 
 func textResult(id any, text string, isError bool) map[string]any {
 	result := map[string]any{
