@@ -9,11 +9,11 @@ line per node.
 | --- | --- |
 | `phone_status` | Screen / lock / keyboard state, `screen_size`, `foreground_package`, top windows, service health (`battery_optimization_ignored`, `post_notifications_granted`, `issues[]` when setup needs attention), `network_mode`, `sensitive_app_active`, `last_actions` (the 5 most recent inputs with their outcome) and `scripts` (`policy`, `effective_policy`, `temp_policy_until`, `saved_count`) |
 | `phone_get_tree` | The current screen as a compact tree (`format: "json"` for one object per node). `only_interactive`, `max_nodes` |
-| `phone_screenshot` | Visual fallback for canvases, WebViews and images: a JPEG plus the real screen dimensions. Android 11+ |
+| `phone_screenshot` | Visual fallback for canvases, WebViews and images: a JPEG with optional `grid`, `grid_step`, `zoom` and `crop`. See [image coordinates](#image-coordinates). Android 11+ |
 | `phone_wait` | Wait up to 10 s for `text`, `text_gone` (optional `exact: true`), `package` and/or a node matching [selector](#selectors) keys (`desc`, `hint`, `text_regex`, `res_id`, `class`, `within`), then return the screen. Use instead of polling |
-| `phone_click` | Click by `node_id`, a [selector](#selectors), or `x`/`y` (`coord_space: "screenshot"` for image pixels); `long_click`. Never delivered twice |
+| `phone_click` | Click by `node_id`, a [selector](#selectors), or `x`/`y` (`coord_space: "screenshot"` for image pixels); `long_click` and `return_screenshot`. Never delivered twice |
 | `phone_type` | Set the text of the focused field, of `node_id`, or of the field a `target` [selector](#selectors) names (any Unicode); `append`, `submit` (the field's IME action) |
-| `phone_scroll` | Scroll by `direction`, keep going `until_text` is visible (optional `exact: true`), or swipe between coordinates |
+| `phone_scroll` | Scroll by `direction`, keep going `until_text` is visible (optional `exact: true`), or swipe between screen or [image coordinates](#image-coordinates) |
 | `phone_global_action` | `back`, `home`, `recents`, `notifications`, `wake` |
 | `phone_list_apps` | Installed launchable apps, optionally filtered by `query` |
 | `phone_open_app` | Launch by package or display name; `launched` reports whether it reached the foreground |
@@ -51,7 +51,7 @@ windows: system com.android.systemui [0,0,1080,91] | app com.android.settings "S
   Labels inside a clickable row are folded into the row (`a | b`).
 - `phone_click`, `phone_type`, `phone_scroll`, `phone_open_app`, `phone_open_url` and `phone_global_action`
   wait for the screen to settle and return the new tree with `window_changed` / `app_changed`
-  (`return_tree: false` skips both), so there is no need to call `phone_get_tree` after them.
+  (`return_tree:false` skips both unless a click requests a screenshot, which still waits), so there is no need to call `phone_get_tree` after them.
 - A `node_id` embeds the generation of the tree it came from and is valid only for the latest tree. An older
   id, a node that left the active window, or a recycled list row fails with `not_sent` / `stale_node` plus a
   fresh tree. A script's read-only `find()` on an unchanged screen (same window, no input since) adds to the
@@ -63,6 +63,93 @@ windows: system com.android.systemui [0,0,1080,91] | app com.android.settings "S
 - Hint text is reported as `hint`, never as content.
 - If an allowed input lands in a protected app (a tap on its launcher icon, a link), the input is still
   `sent`, but the screen comes back empty with `error=blocked_app`.
+
+## Image coordinates
+
+For a target missing from the tree, call `phone_screenshot` with `{"grid":true}`. The lines are drawn
+only on the returned JPEG. Read X along the top and Y along the left, starting at zero. The response
+includes `grid_step` in image pixels. For example, a target at (150, 400) in the JPEG takes
+`phone_click` with `{"x":150,"y":400,"coord_space":"screenshot"}`. Use the labels even if your viewer
+resizes the image. A plain screenshot (the default) also accepts image coordinates.
+
+Each image has a new `screenshot_id`. Pass it alongside `coord_space:"screenshot"` in `phone_click`,
+in `phone_scroll` for both swipe endpoints, at the top level for a centered zoom, or inside the next `crop`. This rejects an older image
+with `stale_screenshot` even if the new image has the same dimensions. Omitting the ID uses the
+latest mapping. Omitting both fields uses physical screen pixels.
+
+### Zoom around a point
+
+For a small target near (150, 400) in the latest image, call `phone_screenshot` with
+`{"center_x":150,"center_y":400,"zoom":3,"coord_space":"screenshot","screenshot_id":"source-id","grid":true}`.
+Replace `source-id` with the ID of the image you inspected. The three fields `center_x`, `center_y`
+and `zoom` go together. The factor (1–16, including fractions) divides the source region's width
+and height. The default source is the full screen in physical pixels. With `coord_space:"screenshot"`
+the source is the last JPEG, even if it was already zoomed. Near edges the region shifts to fit.
+Check the actual target position in the new JPEG before clicking. Its `crop` reports screen pixels.
+
+### Capture after a click
+
+On Android 11+, add `return_screenshot:true` to `phone_click` to get a fresh, unmarked full-screen
+JPEG at the default width after a delivered click. By default the tree also returns. For visual-only
+navigation use, for example,
+`{"x":150,"y":400,"coord_space":"screenshot","screenshot_id":"source-id","return_screenshot":true,"return_tree":false}`.
+The click waits for settling, but a game may still be animating. The response includes the image
+and a `screenshot` object with dimensions and a fresh `screenshot_id`. Use that new ID for the next
+image action. Send actions sequentially. Scripts cannot request images.
+
+The optional capture uses the same screen lease and protections as `phone_screenshot`. With
+`not_sent` or `unknown` no follow-up capture runs. If a delivered click is followed by a blocked
+or failed capture, the click retains `outcome:"sent"` and returns `screenshot_error` without an
+image. An unsupported Android version also follows this rule. Never repeat the click to recover
+a missing image.
+
+### Zoom into a rectangle
+
+Use `crop` without the center or zoom fields. In this example, replace `full-id` with the ID of a
+540 × 1200 screenshot and `zoom-id` with the ID returned by step 1.
+
+1. Call `phone_screenshot` with
+   `{"crop":{"x":300,"y":520,"width":80,"height":80,"coord_space":"screenshot","screenshot_id":"full-id"},"max_width":600,"grid_step":10}`.
+   On a 1080 × 2400 phone this captures a fresh 160 × 160 region starting at screen (600, 1040).
+2. Inspect the new 600 × 600 image. If the target is at its center, call
+   `phone_click` with `{"x":300,"y":300,"coord_space":"screenshot","screenshot_id":"zoom-id"}`. The phone taps (680, 1120).
+   Do not add the crop offset yourself.
+
+`grid_step` accepts integers from 10 to 200 in returned image pixels and enables the grid.
+Combining it with `grid:false` is invalid. With `grid:true` alone the spacing is automatic.
+Dense grids label only major lines.
+
+`crop` takes a top-left corner and positive dimensions inside the screen. Its `coord_space` defaults
+to `screen`. Use `screenshot` to select part of the previous JPEG, including a previous crop.
+The response always describes the actual crop in screen pixels. Each crop scales proportionally to
+`max_width` (default 540, clamped to 240–1080), with a height limit of 2400 pixels. Omit `crop`
+to return to the full screen.
+
+Only the last successful screenshot sets the scale, and only its client can reuse it. Retake it
+after a screen change. A different screen size causes `stale_screenshot`, but the phone cannot
+detect every change of content at the same size.
+
+## Editors missing from the tree
+
+On Android 13+, tap the intended field and check the visible keyboard and app. If the tree exposes
+no editable field, try `phone_type` with `{"text":"你好","ime_fallback":true}`. This also works as
+`type("你好", {ime_fallback:true})` in scripts. Explicit targets never fall through. A visible editable
+candidate, an ambiguous window or a missing session keeps the usual `no_focused_field` result.
+
+- `method: "ime_direct"` requires one active, input-focused app window matching the keyboard's editor.
+  It accepts ordinary text editors only. It rejects passwords and requires a text argument.
+  To submit an existing draft without editing, inspect the draft and tap the app's action button.
+- The editor must report its text and confirm the selection. The original and resulting text must
+  each be shorter than 4096 UTF-16 code units. `append:true` moves to the verified end. The result
+  reports `value_matches` and omits `value` and `value_before`. Successful edits return the tree
+  unless `return_tree:false`. An unverified edit can return without a tree.
+- `submit:true` requires an exact match and an enabled single-line Search, Go, Send or Done action.
+  `submit_sent` reports dispatch only. Even with `submit_effect:"none_observed"`, a dispatched
+  action may have succeeded. On `unknown`, inspect the field with `phone_screenshot` before any
+  retry. Repeating an append can duplicate text.
+- Scripts support `ime_fallback` on `type` and image coordinates on `click` and `scroll`.
+  Take screenshots outside the script. An unverified direct edit stops the script and preserves
+  `value_matches` and `submit_sent` when supplied by the editor bridge.
 
 ## Selectors
 
@@ -209,8 +296,12 @@ return {total: total, count: items.length};
 - **Click:** several distinct targets for one `text` → `ambiguous_selector` with `candidates[]` instead of
   a guess. A coordinate tap under a heads-up notification, the status bar or another overlay → `obscured`.
   Locked phone → `device_locked`.
-- **Type:** only the focused field or an explicit `node_id`; otherwise `no_focused_field` with candidates.
-  Existing text is replaced and returned as `value_before`. `submit` runs only a real IME action; a
+- **Type:** by default, use a focused field, `node_id` or `target`. Otherwise expect `no_focused_field`
+  with candidates. See [editors missing from the tree](#editors-missing-from-the-tree) for the optional
+  fallback. Node edits replace text and report previous nonblank text as `value_before` except for passwords.
+  Password nodes omit both values. Their `value_matches` checks only the displayed character count.
+  A matching count permits an explicitly requested `submit` but cannot verify the password.
+  `submit` runs only a real IME action. A
   multiline chat box answers `submit_sent: false`, `submit_reason: "no_ime_action"` rather than inserting a
   newline, so the agent clicks the app's send button instead.
 - **Notification reply:** the `reply_key` is bound to the conversation and re-checked against the live

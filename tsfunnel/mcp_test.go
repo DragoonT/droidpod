@@ -734,3 +734,192 @@ func TestRPCValidationIsSeparateFromNotifications(t *testing.T) {
 		t.Error("an invalid request or a notification reached the phone")
 	}
 }
+
+func TestScreenshotGrid(t *testing.T) {
+	app := newBridgeApp(t, func(req bridgeRequest) any {
+		if req.Action != "screenshot" || req.Params["grid"] != true {
+			t.Errorf("missing grid: %v", req)
+		}
+		return map[string]any{"base64": "QUJD", "image_width": 540, "grid": true, "grid_step": 50}
+	})
+	resp := app.handleRPC(context.Background(), map[string]any{"id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "phone_screenshot", "arguments": map[string]any{"grid": true}}})
+	content := resp["result"].(map[string]any)["content"].([]map[string]any)
+	meta := decode(t, content[1]["text"].(string))
+	if content[0]["data"] != "QUJD" || meta["grid"] != true || meta["grid_step"] != float64(50) {
+		t.Fatalf("grid result: %v", content)
+	}
+}
+
+func TestScreenshotZoom(t *testing.T) {
+	app := newBridgeApp(t, func(req bridgeRequest) any {
+		crop, ok := req.Params["crop"].(map[string]any)
+		if req.Action != "screenshot" || !ok || crop["coord_space"] != "screenshot" || crop["x"] != float64(12) || req.Params["grid_step"] != float64(10) {
+			t.Errorf("unexpected crop request: %v", req)
+		}
+		return map[string]any{"base64": "QUJD", "screenshot_id": "zoom", "image_width": 600, "image_height": 300, "screen_width": 1080, "screen_height": 2400,
+			"grid": true, "grid_step": 10, "crop": map[string]any{"x": 24, "y": 64, "width": 200, "height": 100, "coord_space": "screen"}}
+	})
+	args := map[string]any{"grid_step": 10, "max_width": 600, "crop": map[string]any{"x": 12, "y": 32, "width": 100, "height": 50, "coord_space": "screenshot"}}
+	resp := app.handleRPC(context.Background(), map[string]any{"id": 1, "method": "tools/call", "params": map[string]any{"name": "phone_screenshot", "arguments": args}})
+	content := resp["result"].(map[string]any)["content"].([]map[string]any)
+	meta := decode(t, content[1]["text"].(string))
+	crop, ok := meta["crop"].(map[string]any)
+	if !ok || meta["screenshot_id"] != "zoom" || crop["x"] != float64(24) || crop["coord_space"] != "screen" || meta["grid_step"] != float64(10) || meta["image_height"] != float64(300) || meta["screen_width"] != float64(1080) || !strings.Contains(meta["note"].(string), "top-left") {
+		t.Errorf("incorrect zoom metadata: %v", meta)
+	}
+}
+
+func TestUnknownOutcomeHintPreservesReplyLookup(t *testing.T) {
+	for _, code := range []string{"in_flight", "paused", "ime_text_unavailable"} {
+		result := map[string]any{"outcome": outcomeUnknown}
+		addHint(result, code)
+		want := unknownHint
+		if code == "in_flight" {
+			want = errorHints[code]
+		}
+		if result["hint"] != want {
+			t.Errorf("%s: got %v, want %s", code, result["hint"], want)
+		}
+	}
+}
+
+func TestImageGesturesForwardCaptureID(t *testing.T) {
+	app := newBridgeApp(t, func(req bridgeRequest) any {
+		if req.Params["coord_space"] != "screenshot" || req.Params["screenshot_id"] != "image-2" {
+			t.Errorf("missing image reference: %v", req)
+		}
+		return map[string]any{"outcome": outcomeNotSent, "error_code": "stale_screenshot"}
+	})
+	for tool, args := range map[string]map[string]any{
+		"phone_click":  {"x": 450, "y": 170},
+		"phone_scroll": {"x1": 194, "y1": 941, "x2": 358, "y2": 941},
+	} {
+		args["coord_space"], args["screenshot_id"] = "screenshot", "image-2"
+		body, _ := callTool(t, app, context.Background(), tool, args)
+		if !strings.Contains(body, "stale_screenshot") || !strings.Contains(body, "phone_screenshot") {
+			t.Errorf("%s: %s", tool, body)
+		}
+	}
+}
+
+func TestClickReturnsFreshScreenshotUnderSameLease(t *testing.T) {
+	b := &scriptBridge{}
+	var app *App
+	app = newBridgeApp(t, func(req bridgeRequest) any {
+		b.record(req)
+		if req.CallerID != fullCaller.ClientID || req.LeaseTTLMs == 0 {
+			t.Errorf("lost caller or lease: %v", req)
+		}
+		if req.Action == "click" {
+			return map[string]any{"outcome": outcomeSent, "method": "gesture_xy", "x": 314, "screen": compactScreen("board")}
+		}
+		if req.Action != "screenshot" || len(req.Params) != 0 {
+			t.Errorf("capture reused click arguments: %v", req)
+		}
+		if lease := app.lease.snapshot(req.CallerID); lease == nil || !lease.InFlight {
+			t.Errorf("lease no longer held during screenshot: %v", lease)
+		}
+		return map[string]any{"base64": "QUJD", "image_width": 540, "screenshot_id": "new"}
+	})
+	ctx := withCaller(context.Background(), fullCaller)
+	msg := map[string]any{"id": 4, "method": "tools/call", "params": map[string]any{"name": "phone_click", "arguments": map[string]any{
+		"x": 157, "y": 38, "coord_space": "screenshot", "screenshot_id": "old", "return_screenshot": true}}}
+	result := app.handleRPC(ctx, msg)["result"].(map[string]any)
+	content := result["content"].([]map[string]any)
+	if len(content) != 2 || content[0]["data"] != "QUJD" || result["isError"] == true || strings.Join(b.list(), ",") != "click,screenshot" {
+		t.Fatalf("result: %v, calls: %v", result, b.list())
+	}
+	body := content[1]["text"].(string)
+	meta := decode(t, strings.SplitN(body, "\n", 2)[0])
+	if meta["outcome"] != outcomeSent || meta["x"] != float64(314) || meta["screenshot"].(map[string]any)["screenshot_id"] != "new" ||
+		!strings.Contains(body, "board") || strings.Contains(body, "QUJD") {
+		t.Fatal(body)
+	}
+}
+
+func TestClickCaptureFailureNeverRetriesOrReclassifiesClick(t *testing.T) {
+	for _, code := range []string{"blocked_app", "protected_ui", "blocked_notification", "unsupported", "screenshot_failed", "paused", "revoked", "malformed"} {
+		t.Run(code, func(t *testing.T) {
+			var app *App
+			b := &scriptBridge{}
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			app = newBridgeApp(t, func(req bridgeRequest) any {
+				b.record(req)
+				if req.Action == "click" {
+					return map[string]any{"outcome": outcomeSent, "method": "gesture_xy", "screen": compactScreen("old tree")}
+				}
+				switch code {
+				case "paused":
+					app.setPaused(true)
+				case "revoked":
+					cancel(errAccessRevoked)
+				case "malformed":
+					return map[string]any{}
+				default:
+					return map[string]any{"error_code": code, "outcome": outcomeNotSent, "base64": "SECRET"}
+				}
+				return map[string]any{"base64": "SECRET", "screenshot_id": "private"}
+			})
+			body, bad := callTool(t, app, ctx, "phone_click", map[string]any{"x": 5, "y": 10, "return_screenshot": true})
+			out := decode(t, strings.SplitN(body, "\n", 2)[0])
+			want := code
+			if code == "malformed" {
+				want = "screenshot_failed"
+			}
+			if bad || out["outcome"] != outcomeSent || out["screenshot_error"] != want || out["screenshot"] != nil || strings.Contains(body, "SECRET") ||
+				!strings.Contains(body, "Do not repeat") || strings.Join(b.list(), ",") != "click,screenshot" {
+				t.Fatalf("result: %v, calls: %v", body, b.list())
+			}
+			if (code == "paused" || code == "revoked") && strings.Contains(body, "old tree") {
+				t.Fatal(body)
+			}
+		})
+	}
+}
+
+func TestClickOnlyCapturesOnExplicitOptInAndConfirmedDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		option     any
+		outcome    string
+		wantClicks int
+	}{
+		{"invalid", "true", outcomeNotSent, 0}, {"off", false, outcomeSent, 1}, {"omitted", nil, outcomeSent, 1},
+		{"unknown", true, outcomeUnknown, 1}, {"refused", true, outcomeNotSent, 1}, {"protected", true, outcomeSent, 1}, {"pause", true, outcomeSent, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var app *App
+			b := &scriptBridge{}
+			app = newBridgeApp(t, func(req bridgeRequest) any {
+				b.record(req)
+				m := map[string]any{"outcome": tc.outcome}
+				if tc.name == "protected" {
+					m["screen"] = map[string]any{"error": "blocked_app"}
+				}
+				if tc.name == "pause" {
+					app.setPaused(true)
+				}
+				return m
+			})
+			args := map[string]any{"x": 2, "y": 5}
+			if tc.option != nil {
+				args["return_screenshot"] = tc.option
+			}
+			body, _ := callTool(t, app, context.Background(), "phone_click", args)
+			out := decode(t, strings.SplitN(body, "\n", 2)[0])
+			if out["outcome"] != tc.outcome || b.count("click") != tc.wantClicks || b.count("screenshot") != 0 {
+				t.Fatalf("%s calls=%v", body, b.list())
+			}
+		})
+	}
+}
+
+func TestScriptCannotRequestImageInsideClick(t *testing.T) {
+	app, b := newScriptApp(t, nil)
+	out := runTestScript(t, app, fullCaller, `click("OK",{return_screenshot:true})`, nil)
+	if out["error_code"] != "invalid_args" || b.count("click")+b.count("screenshot") != 0 {
+		t.Fatalf("out=%v calls=%v", out, b.list())
+	}
+}
