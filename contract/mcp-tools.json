@@ -30,6 +30,15 @@
             "only_interactive": {
               "description": "Default true: interactive or labeled nodes only. false also lists bare containers.",
               "type": "boolean"
+            },
+            "settle": {
+              "description": "Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.",
+              "enum": [
+                "normal",
+                "fast",
+                "none"
+              ],
+              "type": "string"
             }
           },
           "type": "object"
@@ -178,6 +187,15 @@
               "description": "With coord_space screenshot, pass the source JPEG's screenshot_id to reject coordinates from an older capture.",
               "type": "string"
             },
+            "settle": {
+              "description": "Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.",
+              "enum": [
+                "normal",
+                "fast",
+                "none"
+              ],
+              "type": "string"
+            },
             "text": {
               "description": "Visible text or content description; an exact (case-insensitive) match wins over a substring match.",
               "type": "string"
@@ -223,6 +241,15 @@
             "return_tree": {
               "description": "Default true: wait for the screen to settle and return the fresh tree. false returns immediately without one.",
               "type": "boolean"
+            },
+            "settle": {
+              "description": "Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.",
+              "enum": [
+                "normal",
+                "fast",
+                "none"
+              ],
+              "type": "string"
             },
             "submit": {
               "description": "Trigger the field's IME action after typing.",
@@ -317,6 +344,15 @@
               "description": "With coord_space screenshot, pass the source JPEG's screenshot_id to reject coordinates from an older capture.",
               "type": "string"
             },
+            "settle": {
+              "description": "Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.",
+              "enum": [
+                "normal",
+                "fast",
+                "none"
+              ],
+              "type": "string"
+            },
             "until_text": {
               "description": "Stop as soon as this text (or description) is visible.",
               "type": "string"
@@ -367,6 +403,15 @@
               "description": "Default true. false returns only matched / waited_ms.",
               "type": "boolean"
             },
+            "settle": {
+              "description": "Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.",
+              "enum": [
+                "normal",
+                "fast",
+                "none"
+              ],
+              "type": "string"
+            },
             "text": {
               "description": "Text or description that must be visible.",
               "type": "string"
@@ -411,6 +456,15 @@
             "return_tree": {
               "description": "Default true: wait for the screen to settle and return the fresh tree. false returns immediately without one.",
               "type": "boolean"
+            },
+            "settle": {
+              "description": "Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.",
+              "enum": [
+                "normal",
+                "fast",
+                "none"
+              ],
+              "type": "string"
             }
           },
           "required": [
@@ -442,6 +496,15 @@
             "return_tree": {
               "description": "Default true: wait for the screen to settle and return the fresh tree. false returns immediately without one.",
               "type": "boolean"
+            },
+            "settle": {
+              "description": "Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.",
+              "enum": [
+                "normal",
+                "fast",
+                "none"
+              ],
+              "type": "string"
             }
           },
           "required": [
@@ -462,6 +525,15 @@
             "return_tree": {
               "description": "Default true: wait for the screen to settle and return the fresh tree. false returns immediately without one.",
               "type": "boolean"
+            },
+            "settle": {
+              "description": "Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.",
+              "enum": [
+                "normal",
+                "fast",
+                "none"
+              ],
+              "type": "string"
             },
             "url": {
               "type": "string"
@@ -560,6 +632,15 @@
               "description": "Default false. true attaches the final screen.",
               "type": "boolean"
             },
+            "settle": {
+              "description": "Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.",
+              "enum": [
+                "normal",
+                "fast",
+                "none"
+              ],
+              "type": "string"
+            },
             "stop_on_text": {
               "description": "Stop after the screen where a row shows this text.",
               "type": "string"
@@ -581,7 +662,7 @@
         "name": "phone_read_list"
       },
       {
-        "description": "Run a synchronous JavaScript (ES5.1+, no async) on the phone in one call; `return` gives result. Use it once the path is known, for multi-step flows, loops and branching; under the default run_approve_save policy it runs at once. Globals: status(), read(opts) (screen json, nodes[]), find(selector) -> {count, matches[]} (each node's own text/desc; read() folds a row's labels into 'a | b'), click(target, opts), type(text, opts), scroll(direction|opts, opts), wait(text|selector, opts), globalAction(name), openApp(app), openUrl(url, opts), apps(query), notifications(opts), replyNotification(opts), readList(opts), readField(selector, {take, regex, index}), sleep(ms <= 5000), log()/console.log(), output(key, value), args. Take screenshots outside the script with phone_screenshot or phone_click with return_screenshot:true. click and scroll accept coord_space and screenshot_id. type accepts ime_fallback. A selector is a text string or {text, desc, hint, text_regex, res_id, class, within, index}. Inputs wait for the settled tree; pass {return_tree:false} only for taps that change no screen. Return the final state (return read(), or the last click()). A failing step throws an Error with code/outcome/hint/result you may catch (e.g. optional popups). The script stops for good on timeout, pause, an unknown outcome, the input cap, or blocked_app / protected_ui / device_locked / insufficient_scope. Returns {ok, outcome, result, outputs, logs, calls, mutating_calls, duration_ms, error_code?, error?, failed_call?, screen_summary?}; outcome covers inputs only (not_sent: none was delivered, also after a successful read-only script). With phone:read only, input functions fail with insufficient_scope. The owner's script policy may answer script_policy_blocked with an approval_url for the user; retry with approval_id once they approve.",
+        "description": "Run a synchronous JavaScript (ES5.1+, no async) on the phone in one call; `return` gives result. Use it once the path is known, for multi-step flows, loops and branching; under the default run_approve_save policy it runs at once. Globals: status(), read(opts) (screen json, nodes[]), find(selector, opts) -> {count, matches[]} (each node's own text/desc; read() folds a row's labels into 'a | b'), click(target, opts), type(text, opts), scroll(direction|opts, opts), wait(text|selector, opts), globalAction(name, opts), openApp(app, opts), openUrl(url, opts), apps(query), notifications(opts), replyNotification(opts), readList(opts), readField(selector, {take, regex, index}), sleep(ms <= 5000), log()/console.log(), output(key, value), args. Take screenshots outside the script with phone_screenshot or phone_click with return_screenshot:true. click and scroll accept coord_space and screenshot_id. type accepts ime_fallback. A selector is a text string or {text, desc, hint, text_regex, res_id, class, within, index}. Inputs wait for the settled tree; pass {return_tree:false} for taps that change no screen, {return_tree:false, settle:\"fast\"} to settle intermediate steps without returning a tree, or {settle:\"fast\"|\"none\"} for faster steps. Return the final state (return read(), or the last click()). A failing step throws an Error with code/outcome/hint/result you may catch (e.g. optional popups). The script stops for good on timeout, pause, an unknown outcome, the input cap, or blocked_app / protected_ui / device_locked / insufficient_scope. Returns {ok, outcome, result, outputs, logs, calls, mutating_calls, duration_ms, error_code?, error?, failed_call?, screen_summary?}; outcome covers inputs only (not_sent: none was delivered, also after a successful read-only script). With phone:read only, input functions fail with insufficient_scope. The owner's script policy may answer script_policy_blocked with an approval_url for the user; retry with approval_id once they approve.",
         "inputSchema": {
           "properties": {
             "approval_id": {

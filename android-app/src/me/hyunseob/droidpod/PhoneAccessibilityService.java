@@ -60,10 +60,23 @@ public class PhoneAccessibilityService extends AccessibilityService {
     /** Package of the last window-state event. Only a fallback; see {@link #foregroundPackage}. */
     public static volatile String lastPackage = "";
 
-    private static final int SETTLE_QUIET_MS = 280;
-    private static final int SETTLE_MAX_MS = 1400;
+    private static final int SETTLE_QUIET_MS = 220;
+    private static final int SETTLE_CHURN_MS = 450;
+    private static final int SETTLE_MAX_MS = 1800;
+    private static final int FAST_SETTLE_QUIET_MS = 100;
+    private static final int FAST_SETTLE_CHURN_MS = 200;
+    private static final int FAST_SETTLE_MAX_MS = 700;
+    private static final int SCROLL_SETTLE_QUIET_MS = 150;
+    private static final int SCROLL_SETTLE_CHURN_MS = 320;
+    private static final int SCROLL_SETTLE_MAX_MS = 700;
+    private static final int FAST_SCROLL_SETTLE_QUIET_MS = 80;
+    private static final int FAST_SCROLL_SETTLE_CHURN_MS = 160;
+    private static final int FAST_SCROLL_SETTLE_MAX_MS = 400;
+    private static final int MIN_LOOP_SETTLE_QUIET_MS = 60;
+    private static final int MIN_LOOP_SETTLE_CHURN_MS = 120;
+    private static final int MIN_LOOP_SETTLE_MAX_MS = 250;
+    private static final int LAYOUT_POLL_MS = 90;
     private static final int LAYOUT_SAMPLE_NODES = 80;
-    private static final int FINISH_TOTAL_BUDGET_MS = 2200;
     /** A performAction() that fails only after this long may still have been delivered. */
     private static final int SLOW_ACTION_MS = 2000;
     static final int MAX_VISIT = 2000;
@@ -88,7 +101,16 @@ public class PhoneAccessibilityService extends AccessibilityService {
             | AccessibilityEvent.TYPE_VIEW_CLICKED
             | AccessibilityEvent.TYPE_VIEW_SELECTED;
 
+    /** Events that indicate a window, navigation, scroll, focus or selection transition. */
+    private static final int STRUCTURAL_EVENT_MASK = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            | AccessibilityEvent.TYPE_WINDOWS_CHANGED
+            | AccessibilityEvent.TYPE_VIEW_SCROLLED
+            | AccessibilityEvent.TYPE_VIEW_FOCUSED
+            | AccessibilityEvent.TYPE_VIEW_CLICKED
+            | AccessibilityEvent.TYPE_VIEW_SELECTED;
+
     private volatile long lastUiEventAt;
+    private volatile long lastStructuralEventAt;
     private volatile String lastAppPackage = "";
     private volatile AgentOverlay overlay;
     final ControlScreenHold screenHold = new ControlScreenHold(this);
@@ -113,13 +135,26 @@ public class PhoneAccessibilityService extends AccessibilityService {
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event == null) return;
         int type = event.getEventType();
-        if ((type & UI_EVENT_MASK) != 0) lastUiEventAt = SystemClock.uptimeMillis();
+        if ((type & UI_EVENT_MASK) != 0) {
+            long t = SystemClock.uptimeMillis();
+            lastUiEventAt = t;
+            if ((type & STRUCTURAL_EVENT_MASK) != 0 || isStructuralContentChange(type, event)) {
+                lastStructuralEventAt = t;
+            }
+        }
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             String pkg = event.getPackageName() == null ? null : event.getPackageName().toString();
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != null) lastPackage = pkg;
             // A protected secondary window can appear without changing the foreground package.
             screenHold.checkWindow(pkg);
         }
+    }
+
+    private static boolean isStructuralContentChange(int type, AccessibilityEvent event) {
+        if (type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED || Build.VERSION.SDK_INT < 28) return false;
+        int changes = event.getContentChangeTypes();
+        return (changes & (AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED
+                | AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED)) != 0;
     }
 
     @Override
@@ -171,29 +206,51 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     /**
-     * Glides the agent cursor to a point and waits for it to arrive, so the
-     * input that follows lands as the pointer does. Adds at most
+     * Glides the agent cursor to a point and optionally waits for it to arrive,
+     * so the input that follows lands as the pointer does. Adds at most
      * AgentOverlay.GLIDE_CAP_MS and nothing at all while the control indicator
-     * is off or not showing. Called on the RPC thread with inputLock held; the
-     * wait is a bounded sleep that takes no other lock.
+     * is off, not showing, or when waitForArrival is false. Called on the RPC
+     * thread with inputLock held; the wait is a bounded sleep that takes no
+     * other lock.
      *
-     * The screen had time to change during the wait, so the checks that
-     * allowed this input are run again before it goes out.
+     * Always re-runs pause and sensitive-screen checks right before the input
+     * goes out, even when the cursor did not block (e.g. fast/none settle or
+     * selector lookup time).
      */
-    private void aimCursor(int x, int y) throws BridgeException {
+    private void aimCursor(int x, int y, boolean waitForArrival) throws BridgeException {
         AgentOverlay ov = overlay;
-        if (ov == null || !Prefs.showOverlayEnabled(this)) return;
-        if (ov.glideTo(x, y) > 0) recheckScreen();
+        if (ov != null && Prefs.showOverlayEnabled(this)) {
+            if (waitForArrival) {
+                ov.glideTo(x, y);
+            } else {
+                ov.moveTo(x, y);
+            }
+        }
+        recheckScreen();
     }
 
     /** aimCursor for a whole node: its centre, or wherever in it the cursor already rests. */
-    private void aimCursorAt(AccessibilityNodeInfo node, boolean keepIfInside) throws BridgeException {
+    private void aimCursorAt(AccessibilityNodeInfo node, boolean keepIfInside, boolean waitForArrival)
+            throws BridgeException {
         AgentOverlay ov = overlay;
-        if (ov == null || node == null || !Prefs.showOverlayEnabled(this)) return;
-        Rect r = visibleBounds(node);
-        if (r == null) return;
-        long waited = keepIfInside ? ov.glideInto(r) : ov.glideTo(r.centerX(), r.centerY());
-        if (waited > 0) recheckScreen();
+        if (ov != null && node != null && Prefs.showOverlayEnabled(this)) {
+            Rect r = visibleBounds(node);
+            if (r != null) {
+                if (waitForArrival) {
+                    if (keepIfInside) ov.glideInto(r);
+                    else ov.glideTo(r.centerX(), r.centerY());
+                } else if (keepIfInside) {
+                    ov.moveInto(r);
+                } else {
+                    ov.moveTo(r.centerX(), r.centerY());
+                }
+            }
+        }
+        recheckScreen();
+    }
+
+    private static boolean waitCursor(SettleMode mode) {
+        return mode == SettleMode.NORMAL;
     }
 
     private void recheckScreen() throws BridgeException {
@@ -288,6 +345,33 @@ public class PhoneAccessibilityService extends AccessibilityService {
         return a == null ? b == null : a.equals(b);
     }
 
+    enum SettleMode { NORMAL, FAST, NONE }
+
+    static boolean hasExplicitSettle(JSONObject p) {
+        return p != null && p.has("settle") && !p.isNull("settle");
+    }
+
+    static SettleMode parseSettle(JSONObject p, boolean input) throws BridgeException {
+        if (!hasExplicitSettle(p)) return SettleMode.NORMAL;
+        Object raw = p.opt("settle");
+        if (!(raw instanceof String)) {
+            String msg = "settle must be normal, fast or none.";
+            throw input ? BridgeException.notSent("invalid_args", msg) : BridgeException.failed("invalid_args", msg);
+        }
+        String s = ((String) raw).trim().toLowerCase(Locale.ROOT);
+        switch (s) {
+            case "normal":
+                return SettleMode.NORMAL;
+            case "fast":
+                return SettleMode.FAST;
+            case "none":
+                return SettleMode.NONE;
+            default:
+                String msg = "settle must be normal, fast or none.";
+                throw input ? BridgeException.notSent("invalid_args", msg) : BridgeException.failed("invalid_args", msg);
+        }
+    }
+
     private void refreshCache() {
         // Without this the client-side node cache can still answer with the
         // pre-action state right after an input.
@@ -296,17 +380,6 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 clearCache();
             } catch (Throwable ignored) {
             }
-        }
-    }
-
-    /** Waits for a quiet stretch of accessibility events after an input, bounded by maxMs. */
-    private void settle(long actionAt, int quietMs, int maxMs) {
-        long end = actionAt + maxMs;
-        while (true) {
-            long t = now();
-            long last = Math.max(lastUiEventAt, actionAt);
-            if (t - last >= quietMs || t >= end) return;
-            sleep(Math.min(50, quietMs - (t - last)));
         }
     }
 
@@ -331,11 +404,13 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     /**
-     * Window bounds plus a BFS sample of visible node bounds in the active
-     * window. Bottom sheets and modal dialogs often keep a full-screen Window
-     * while animating an inner container's translationY; sampling the active
-     * tree detects those slides even when no accessibility events fire during
-     * the property animation.
+     * Window bounds plus a BFS sample of visible node bounds and child counts
+     * in the active window, paired with the last structural event timestamp.
+     * Bottom sheets and modal dialogs often keep a full-screen Window while
+     * animating an inner container's translationY; sampling the active tree
+     * detects those slides even when no accessibility events fire during the
+     * property animation. Continuous content-only churn (timers, progress bars,
+     * live tickers) leaves the signature unchanged once geometry settles.
      */
     private String layoutSignature() {
         String winSig = windowsSignature();
@@ -365,21 +440,115 @@ public class PhoneAccessibilityService extends AccessibilityService {
             }
             sb.append("r:").append(root.getWindowId()).append(':').append(visited).append(':').append(hash);
         }
-        sb.append(":e").append(lastUiEventAt);
+        sb.append(":s").append(lastStructuralEventAt);
         return sb.toString();
     }
 
-    /** Waits until two consecutive looks at windows and active layout agree, i.e. transitions have finished. */
-    private void waitLayoutStable(long maxMs) {
-        long end = now() + maxMs;
-        String prev = null;
+    /**
+     * Waits for the screen to settle after an input (or when a read sees recent
+     * activity), unifying event-quiet waiting with structural layout stability
+     * so a static screen never pays a second wait and continuous content-only
+     * updates (timers, spinners, live feeds) exit once structure stops moving.
+     */
+    private void settleLayout(long actionAt, int quietMs, int churnSettleMs, int maxMs, boolean checkLayout) {
+        long start = now();
+        int pollMs = quietMs > 0 ? Math.min(LAYOUT_POLL_MS, Math.max(40, quietMs / 2)) : LAYOUT_POLL_MS;
+        long minEnd = checkLayout ? start + Math.max(quietMs, pollMs * 2L + 40L) : start;
+        long end = Math.max(actionAt + maxMs, minEnd);
+        String prevSig = null;
+        long prevSampleAt = Long.MIN_VALUE;
+        boolean layoutStable = !checkLayout;
+        boolean refreshed = false;
+        boolean sleptForLayout = false;
+
         while (true) {
-            refreshCache();
-            String sig = layoutSignature();
-            if (sig != null && sig.equals(prev)) return;
-            if (now() >= end) return;
-            prev = sig;
-            sleep(100);
+            long t = now();
+            long quietFor = t - Math.max(lastUiEventAt, actionAt);
+            long structuralQuietFor = t - Math.max(lastStructuralEventAt, actionAt);
+            boolean allQuiet = quietFor >= quietMs;
+            boolean churnSettled = structuralQuietFor >= quietMs && (t - actionAt) >= churnSettleMs;
+
+            boolean readyToSample = checkLayout
+                    && (allQuiet || churnSettled || (t - actionAt) >= Math.max(0, quietMs - pollMs));
+            if (readyToSample) {
+                boolean spaced = prevSampleAt == Long.MIN_VALUE
+                        || (t - prevSampleAt) >= pollMs
+                        || sleptForLayout;
+                if (spaced) {
+                    refreshCache();
+                    refreshed = true;
+                    String sig = layoutSignature();
+                    layoutStable = prevSampleAt != Long.MIN_VALUE && sig != null && sig.equals(prevSig);
+                    prevSig = sig;
+                    prevSampleAt = t;
+                    sleptForLayout = false;
+                } else if ((allQuiet || churnSettled) && layoutStable) {
+                    refreshCache();
+                    refreshed = true;
+                    String sig = layoutSignature();
+                    if (sig == null || !sig.equals(prevSig)) {
+                        layoutStable = false;
+                        prevSig = sig;
+                        prevSampleAt = t;
+                    }
+                }
+            }
+
+            if ((allQuiet || churnSettled) && layoutStable) {
+                if (!refreshed) refreshCache();
+                return;
+            }
+            if (t >= end) {
+                if (!refreshed) refreshCache();
+                return;
+            }
+
+            long sleepMs;
+            if (allQuiet || churnSettled) {
+                long sinceSample = prevSampleAt == Long.MIN_VALUE ? 0 : Math.max(0, t - prevSampleAt);
+                sleepMs = Math.max(15, pollMs - sinceSample);
+                sleptForLayout = true;
+            } else {
+                long untilQuiet = quietMs - quietFor;
+                long untilChurn = Math.max(quietMs - structuralQuietFor, churnSettleMs - (t - actionAt));
+                long nextEventGoal = Math.min(untilQuiet, untilChurn);
+                long untilSampleStart = checkLayout && prevSampleAt == Long.MIN_VALUE
+                        ? Math.max(0, quietMs - pollMs) - (t - actionAt)
+                        : Long.MAX_VALUE;
+                long nextGoal = untilSampleStart > 0 ? Math.min(nextEventGoal, untilSampleStart) : nextEventGoal;
+                sleepMs = Math.min(45, Math.max(15, nextGoal));
+            }
+            sleepMs = Math.min(sleepMs, Math.max(1, end - t));
+            refreshed = false;
+            sleep(sleepMs);
+        }
+    }
+
+    private void settleForAction(long actionAt, SettleMode mode, boolean checkLayout) {
+        if (mode == SettleMode.NONE) {
+            if (checkLayout) refreshCache();
+            return;
+        }
+        if (mode == SettleMode.FAST) {
+            settleLayout(actionAt, FAST_SETTLE_QUIET_MS, FAST_SETTLE_CHURN_MS, FAST_SETTLE_MAX_MS, checkLayout);
+        } else {
+            settleLayout(actionAt, SETTLE_QUIET_MS, SETTLE_CHURN_MS, SETTLE_MAX_MS, checkLayout);
+        }
+    }
+
+    private void settleScrollStep(long actionAt, SettleMode mode, boolean loop) {
+        if (mode == SettleMode.NONE) {
+            if (loop) {
+                settleLayout(actionAt, MIN_LOOP_SETTLE_QUIET_MS, MIN_LOOP_SETTLE_CHURN_MS, MIN_LOOP_SETTLE_MAX_MS, false);
+            } else {
+                refreshCache();
+            }
+            return;
+        }
+        if (mode == SettleMode.FAST) {
+            settleLayout(actionAt, FAST_SCROLL_SETTLE_QUIET_MS, FAST_SCROLL_SETTLE_CHURN_MS, FAST_SCROLL_SETTLE_MAX_MS, true);
+        } else {
+            settleLayout(actionAt, SCROLL_SETTLE_QUIET_MS, SCROLL_SETTLE_CHURN_MS, SCROLL_SETTLE_MAX_MS, true);
         }
     }
 
@@ -858,7 +1027,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         while (true) {
             if (pkg.equals(foregroundPackage())) return true;
             if (now() >= end) return false;
-            sleep(120);
+            sleep(Math.min(60, Math.max(1, end - now())));
         }
     }
 
@@ -869,7 +1038,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             Snapshot s = snapshot();
             if (!s.sameWindow(before) || !eq(s.fgPkg, before.fgPkg)) return true;
             if (now() >= end) return false;
-            sleep(120);
+            sleep(Math.min(60, Math.max(1, end - now())));
         }
     }
 
@@ -1154,19 +1323,32 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * transition, let it finish, since a tree taken halfway mixes two screens
      * and reports bounds that are still moving.
      */
-    private void steadyScreen() {
+    private void steadyScreen(SettleMode mode) {
+        if (mode == SettleMode.NONE) return;
         long t = now();
-        boolean busy = t - lastUiEventAt < 150;
-        if (busy) settle(t, 150, 700);
-        String sig = windowsSignature();
-        if (busy || sig == null) {
-            waitLayoutStable(900);
-            refreshCache();
+        int windowMs = mode == SettleMode.FAST ? 80 : 150;
+        boolean structuralBusy = lastStructuralEventAt > 0 && t - lastStructuralEventAt < windowMs;
+        boolean contentBusy = mode == SettleMode.NORMAL && lastUiEventAt > 0 && t - lastUiEventAt < 150;
+        String winSig = windowsSignature();
+        if (!structuralBusy && !contentBusy && winSig != null) return;
+        if (mode == SettleMode.FAST) {
+            int quiet = structuralBusy ? 80 : 0;
+            int churn = structuralBusy ? 150 : 0;
+            settleLayout(t, quiet, churn, 350, true);
+        } else if (structuralBusy || winSig == null) {
+            int quiet = structuralBusy ? 150 : 0;
+            int churn = structuralBusy ? 350 : 0;
+            settleLayout(t, quiet, churn, 900, true);
+        } else {
+            // Content-only events without a structural change: confirm two spaced
+            // layout samples agree rather than stalling for a timer or spinner.
+            settleLayout(t, 120, 120, 450, true);
         }
     }
 
     public JSONObject getTree(JSONObject p) throws Exception {
-        steadyScreen();
+        SettleMode mode = parseSettle(p, false);
+        steadyScreen(mode);
         return new JSONObject().put("screen", captureScreen(p));
     }
 
@@ -1175,13 +1357,21 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * and app_changed are observations of what the input led to, not errors.
      */
     public void finishAction(JSONObject out, Snapshot before, long actionAt, JSONObject p) throws Exception {
+        finishAction(out, before, actionAt, p, false);
+    }
+
+    private void finishAction(JSONObject out, Snapshot before, long actionAt, JSONObject p, boolean alreadySettled)
+            throws Exception {
         boolean tree = p.optBoolean("return_tree", true);
-        // A click may be followed by a guarded screenshot RPC instead of a tree.
-        if (!tree && !Boolean.TRUE.equals(p.opt("return_screenshot"))) return;
-        settle(actionAt, SETTLE_QUIET_MS, SETTLE_MAX_MS);
-        long stableBudget = Math.min(1200, Math.max(400, (actionAt + FINISH_TOTAL_BUDGET_MS) - now()));
-        waitLayoutStable(stableBudget);
-        refreshCache();
+        boolean screenshot = Boolean.TRUE.equals(p.opt("return_screenshot"));
+        SettleMode mode = parseSettle(p, true);
+        boolean wantSettle = (tree || screenshot || hasExplicitSettle(p)) && mode != SettleMode.NONE;
+        if (!tree && !wantSettle) return;
+        if (wantSettle && !alreadySettled) {
+            settleForAction(actionAt, mode, true);
+        } else if (tree && !alreadySettled) {
+            refreshCache();
+        }
         if (!tree) return;
         Capture cap = capture(p);
         if (before != null) {
@@ -1193,9 +1383,18 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     /** The screen attached to a failed input, after whatever it set off has settled. */
     public JSONObject captureAfterFailure(JSONObject p) throws Exception {
-        settle(now(), 150, 600);
-        waitLayoutStable(800);
-        refreshCache();
+        SettleMode mode = SettleMode.NORMAL;
+        try {
+            mode = parseSettle(p, false);
+        } catch (BridgeException ignored) {
+        }
+        if (mode == SettleMode.NONE) {
+            refreshCache();
+        } else if (mode == SettleMode.FAST) {
+            settleLayout(now(), 80, 150, 350, true);
+        } else {
+            settleLayout(now(), 120, 250, 700, true);
+        }
         return captureScreen(p);
     }
 
@@ -1594,13 +1793,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * matches.
      */
     public JSONObject find(JSONObject p) throws Exception {
+        SettleMode settleMode = parseSettle(p, false);
         Selector sel = selectorFrom(p);
         if (sel == null) {
             throw BridgeException.failed("invalid_args",
                     "Give a selector: text, desc, hint, text_regex, res_id or class.");
         }
         int max = Math.max(1, Math.min(p.optInt("max", 50), 200));
-        steadyScreen();
+        steadyScreen(settleMode);
         JSONObject out = new JSONObject();
         AccessibilityNodeInfo root = getActiveRoot();
         List<AccessibilityWindowInfo> ws = windowsSafe();
@@ -1808,6 +2008,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     // ---------------------------------------------------------------- click
 
     public JSONObject click(JSONObject p) throws Exception {
+        SettleMode settleMode = parseSettle(p, true);
         boolean longClick = p.optBoolean("long_click", false);
         Integer nodeId = optInt(p, "node_id");
         Selector sel = nodeId == null ? selectorFrom(p) : null;
@@ -1840,16 +2041,15 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 throw BridgeException.notSent("out_of_bounds",
                         "(" + tx + "," + ty + ") is outside the " + size[0] + "x" + size[1] + " screen.");
             }
-            aimCursor(tx, ty);
+            aimCursor(tx, ty, waitCursor(settleMode));
             rejectIfCovered(tx, ty, -1, true);
             cursorPress(tx, ty, longClick ? LONG_PRESS_MS : TAP_MS);
-            long at = now();
             requireCompleted(tap(tx, ty, longClick));
             out.put("outcome", BridgeException.SENT);
             out.put("method", "gesture_xy");
             out.put("x", tx);
             out.put("y", ty);
-            finishAction(out, before, at, p);
+            finishAction(out, before, now(), p);
             return out;
         }
 
@@ -1869,7 +2069,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         boolean preferGesture = isWebContentNode(target);
         AccessibilityNodeInfo actionable = actionableAncestor(target, longClick);
         // Either way the input lands on the target's centre; bring the cursor there first.
-        aimCursorAt(target, false);
+        aimCursorAt(target, false, waitCursor(settleMode));
         long at = now();
         if (!preferGesture && actionable != null) {
             cursorPressNode(target, longClick);
@@ -1902,13 +2102,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
             int cy = r.centerY();
             rejectIfCovered(cx, cy, target.getWindowId(), false);
             cursorPress(cx, cy, longClick ? LONG_PRESS_MS : TAP_MS);
-            at = now();
             requireCompleted(tap(cx, cy, longClick));
             out.put("outcome", BridgeException.SENT);
             out.put("method", preferGesture ? "gesture_web" : "gesture_bounds_fallback");
             out.put("x", cx);
             out.put("y", cy);
-            finishAction(out, before, at, p);
+            finishAction(out, before, now(), p);
             return out;
         }
         if (preferGesture && actionable != null) {
@@ -2042,7 +2241,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private JSONObject typeDirect(JSONObject p, ImeEditor e, int windowId, String text, boolean append,
-            boolean submit, long deadline) throws Exception {
+            boolean submit, long deadline, SettleMode settleMode) throws Exception {
         if (e.password || !e.textEditor) {
             throw BridgeException.notSent(e.password ? "ime_password" : "ime_unsupported",
                     e.password ? "Direct input cannot edit passwords." : "Direct input requires a text editor.");
@@ -2068,6 +2267,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
         JSONObject out = new JSONObject().put("outcome", BridgeException.SENT)
                 .put("method", "ime_direct").put("value_matches", true);
+        boolean settled = false;
         if (submit) {
             out.put("ime_action", imeActionName(e.action));
             if (e.noEnter) out.put("ime_no_enter_action", true);
@@ -2089,15 +2289,17 @@ public class PhoneAccessibilityService extends AccessibilityService {
                             .put("submit_sent", JSONObject.NULL);
                 }
                 out.put("submit_sent", true).put("submit_method", "editor_action");
-                settle(at, SETTLE_QUIET_MS, SETTLE_MAX_MS);
-                refreshCache();
+                boolean wantLayout = p.optBoolean("return_tree", true) || hasExplicitSettle(p);
+                settleForAction(at, settleMode, wantLayout);
+                if (!wantLayout) refreshCache();
+                settled = true;
                 Snapshot after = snapshot();
                 out.put("submit_effect", !eq(before.fgPkg, after.fgPkg) ? "app_changed"
                         : !before.sameWindow(after) ? "window_changed"
                         : imeBounds(windowsSafe()) == null ? "ime_hidden" : "none_observed");
             }
         }
-        finishAction(out, before, at, p);
+        finishAction(out, before, at, p, settled);
         return out;
     }
 
@@ -2158,6 +2360,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     public JSONObject typeText(JSONObject p, long deadline) throws Exception {
+        SettleMode settleMode = parseSettle(p, true);
         String text = p.has("text") && !p.isNull("text") ? p.getString("text") : null;
         boolean submit = p.optBoolean("submit", false);
         boolean append = p.optBoolean("append", false);
@@ -2206,7 +2409,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         && !p.has("node_id") && !p.has("target") && text != null && complete && editables.isEmpty()
                         && !passwordVisible[0] && editor != null && editorWindow(editor, root.getWindowId(), true)
                         && editor.pkg.equals(str(root.getPackageName()))) {
-                    return typeDirect(p, editor, root.getWindowId(), text, append, submit, deadline);
+                    return typeDirect(p, editor, root.getWindowId(), text, append, submit, deadline, settleMode);
                 }
                 JSONObject screen = captureScreen(p);
                 for (AccessibilityNodeInfo e : editables) candidates.put(candidateJson(e, null));
@@ -2233,7 +2436,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
 
         // Typing has no touch point; the cursor only goes to the field it is about to fill.
-        aimCursorAt(target, true);
+        aimCursorAt(target, true, waitCursor(settleMode));
 
         Snapshot before = snapshot();
         boolean imeBefore = imeBounds(windowsSafe()) != null;
@@ -2335,6 +2538,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             out.put("outcome", BridgeException.SENT);
         }
 
+        boolean settled = false;
         if (submit) {
             String reason = null;
             String method = null;
@@ -2402,8 +2606,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 } else {
                     out.put("submit_method", method);
                     out.put("outcome", BridgeException.SENT);
-                    settle(at, SETTLE_QUIET_MS, SETTLE_MAX_MS);
-                    refreshCache();
+                    boolean wantLayout = p.optBoolean("return_tree", true) || hasExplicitSettle(p);
+                    settleForAction(at, settleMode, wantLayout);
+                    if (!wantLayout) refreshCache();
+                    settled = true;
                     Snapshot after = snapshot();
                     String effect;
                     if (!eq(before.fgPkg, after.fgPkg)) effect = "app_changed";
@@ -2420,7 +2626,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             }
         }
 
-        finishAction(out, before, at, p);
+        finishAction(out, before, at, p, settled);
         return out;
     }
 
@@ -2579,12 +2785,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
         String method;
     }
 
-    private Step scrollStep(AccessibilityNodeInfo node, String dir) throws BridgeException {
+    private Step scrollStep(AccessibilityNodeInfo node, String dir, boolean waitForCursor) throws BridgeException {
         Step step = new Step();
         if (node != null) {
             int action = scrollActionFor(node, dir);
             if (action != 0) {
-                aimCursorAt(node, false);
+                aimCursorAt(node, false, waitForCursor);
                 long at = now();
                 boolean ok = node.performAction(action);
                 long took = now() - at;
@@ -2655,7 +2861,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 y1 = area.top + area.height() * far / 100;
                 y2 = area.top + area.height() * near / 100;
         }
-        aimCursor(x1, y1);
+        aimCursor(x1, y1, waitForCursor);
         rejectIfCovered(x1, y1, windowId, false);
         rejectIfCovered(x2, y2, windowId, false);
         cursorDrag(x1, y1, x2, y2, 350);
@@ -2668,6 +2874,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     public JSONObject scroll(JSONObject p, long deadline) throws Exception {
         if (p.has("x1") || p.has("y1") || p.has("x2") || p.has("y2")) return coordinateSwipe(p);
+        SettleMode settleMode = parseSettle(p, true);
         if (!p.isNull("coord_space") || !p.isNull("screenshot_id")) {
             throw BridgeException.notSent("invalid_args", "Coordinate swipes need x1, y1, x2 and y2.");
         }
@@ -2708,6 +2915,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         Scan seen = scan(root, untilText, exact);
         boolean found = untilText != null && seen.match != null;
         int rounds = untilText != null ? maxScrolls : 1;
+        boolean settledAfterScroll = false;
 
         while (!found && scrolls < rounds) {
             // One more round costs a glide, the swipe and the settle after it.
@@ -2725,7 +2933,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             }
             Step step;
             try {
-                step = scrollStep(node, dir);
+                step = scrollStep(node, dir, scrolls == 0 && waitCursor(settleMode));
             } catch (BridgeException e) {
                 // A step whose delivery is unknown makes the whole call unknown,
                 // however many scrolls went out before it.
@@ -2742,13 +2950,18 @@ public class PhoneAccessibilityService extends AccessibilityService {
             }
             scrolls++;
             at = now();
+            settledAfterScroll = false;
             boolean last = untilText == null;
             if (last && !p.optBoolean("return_tree", true)) {
                 if (Boolean.FALSE.equals(step.moved)) reachedEnd = true;
+                if (hasExplicitSettle(p) && settleMode != SettleMode.NONE) {
+                    settleScrollStep(at, settleMode, false);
+                    settledAfterScroll = true;
+                }
                 break;
             }
-            settle(at, 200, 900);
-            refreshCache();
+            settleScrollStep(at, settleMode, untilText != null);
+            settledAfterScroll = true;
             root = getActiveRoot();
             Scan after = scan(root, untilText, exact);
             if (untilText != null && after.match != null) {
@@ -2756,9 +2969,30 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 found = true;
                 break;
             }
-            if (Boolean.FALSE.equals(step.moved) || after.fingerprint == seen.fingerprint) {
+            if (Boolean.FALSE.equals(step.moved)) {
                 reachedEnd = true;
                 break;
+            }
+            if (after.fingerprint == seen.fingerprint) {
+                if (settleMode == SettleMode.NONE) {
+                    if (untilText == null) break;
+                    // A 60ms loop step may precede the next frame's scroll update; confirm once before declaring reached_end.
+                    settleLayout(at, SCROLL_SETTLE_QUIET_MS, SCROLL_SETTLE_CHURN_MS, SCROLL_SETTLE_MAX_MS, true);
+                    root = getActiveRoot();
+                    after = scan(root, untilText, exact);
+                    if (after.match != null) {
+                        seen = after;
+                        found = true;
+                        break;
+                    }
+                    if (after.fingerprint == seen.fingerprint) {
+                        reachedEnd = true;
+                        break;
+                    }
+                } else {
+                    reachedEnd = true;
+                    break;
+                }
             }
             seen = after;
             if (nodeId == null) node = pickScrollable(root, dir);
@@ -2789,7 +3023,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo match = found ? seen.match : null;
         String matched = found ? seen.matched : null;
         if (p.optBoolean("return_tree", true)) {
-            finishAction(out, before, at, p);
+            finishAction(out, before, at, p, scrolls == 0 || settledAfterScroll);
         } else if (match != null) {
             // The match needs an id from a live generation to be clickable.
             captureScreen(p);
@@ -3105,6 +3339,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * checked every round.
      */
     public JSONObject readList(JSONObject p, long deadline) throws Exception {
+        SettleMode settleMode = parseSettle(p, true);
         String dir = p.optString("direction", "down").toLowerCase(Locale.ROOT);
         if (!dir.equals("down") && !dir.equals("up")) {
             throw BridgeException.notSent("invalid_args", "direction must be down or up.");
@@ -3134,7 +3369,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
         guardInput(false);
 
-        steadyScreen();
+        steadyScreen(settleMode);
         Snapshot before = snapshot();
         String startPkg = before.fgPkg;
         long loopEnd = deadline - TREE_RESERVE_MS;
@@ -3148,6 +3383,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         int scrolls = 0;
         boolean reachedEnd = false;
         boolean truncated = false;
+        boolean settledAfterScroll = true;
         String stoppedBy = null;
         String method = null;
         long at = now();
@@ -3316,7 +3552,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
                 Step step;
                 try {
-                    step = scrollStep(scroller, dir);
+                    step = scrollStep(scroller, dir, scrolls == 0 && waitCursor(settleMode));
                 } catch (BridgeException e) {
                     if (failsWholeLoop(scrolls, e)) throw e.put("scrolls", scrolls);
                     stoppedBy = e.code;
@@ -3331,13 +3567,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 }
                 scrolls++;
                 at = now();
+                settledAfterScroll = false;
                 if (Boolean.FALSE.equals(step.moved)) {
                     reachedEnd = true;
                     stoppedBy = "end";
                     break;
                 }
-                settle(at, 200, 900);
-                refreshCache();
+                settleScrollStep(at, settleMode, true);
+                settledAfterScroll = true;
             }
         } catch (Selector.RegexTimeout e) {
             if (scrolls == 0) throw BridgeException.notSent("invalid_regex", e.getMessage() + "; simplify the pattern.");
@@ -3395,7 +3632,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             } else {
                 JSONObject tp = new JSONObject(p.toString());
                 tp.put("return_tree", true);
-                finishAction(out, before, at, tp);
+                finishAction(out, before, at, tp, settledAfterScroll);
             }
         }
         return out;
@@ -3425,6 +3662,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private JSONObject coordinateSwipe(JSONObject p) throws Exception {
+        SettleMode settleMode = parseSettle(p, true);
         Integer x1 = optInt(p, "x1"), y1 = optInt(p, "y1"), x2 = optInt(p, "x2"), y2 = optInt(p, "y2");
         if (x1 == null || y1 == null || x2 == null || y2 == null) {
             throw BridgeException.notSent("invalid_args", "A coordinate swipe needs x1, y1, x2 and y2.");
@@ -3447,7 +3685,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         + ") is outside the " + size[0] + "x" + size[1] + " screen.");
             }
         }
-        aimCursor(x1, y1);
+        aimCursor(x1, y1, waitCursor(settleMode));
         rejectIfCovered(x1, y1, -1, false);
         Snapshot before = snapshot();
         cursorDrag(x1, y1, x2, y2, duration);
@@ -3496,6 +3734,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private static final String[] WAIT_SELECTOR_KEYS = {"desc", "hint", "text_regex", "res_id", "class", "within"};
 
     public JSONObject waitFor(JSONObject p, long deadline) throws Exception {
+        SettleMode settleMode = parseSettle(p, false);
         String text = optQuery(p, "text", false);
         String textGone = optQuery(p, "text_gone", false);
         String pkg = optStr(p, "package");
@@ -3546,15 +3785,20 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 break;
             }
             if (now() >= end) break;
-            sleep(Math.min(250, Math.max(1, end - now())));
+            long pollMs = (now() - start) < 800 ? 80 : 150;
+            sleep(Math.min(pollMs, Math.max(1, end - now())));
         }
 
         JSONObject out = new JSONObject();
         out.put("matched", matched);
         if (!matched) out.put("budget_exhausted", true);
         out.put("waited_ms", now() - start);
-        if (p.optBoolean("return_tree", true)) {
-            steadyScreen();
+        boolean returnTree = p.optBoolean("return_tree", true);
+        boolean wantSettle = (returnTree || hasExplicitSettle(p)) && settleMode != SettleMode.NONE;
+        if (wantSettle) {
+            steadyScreen(settleMode);
+        }
+        if (returnTree) {
             out.put("screen", captureScreen(p));
         } else if (hit != null) {
             captureScreen(p);
@@ -3568,6 +3812,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     // ---------------------------------------------------------------- global actions
 
     public JSONObject performGlobal(JSONObject p) throws Exception {
+        SettleMode settleMode = parseSettle(p, true);
         String a = p.optString("action", "").toLowerCase(Locale.ROOT);
         JSONObject out = new JSONObject();
         if ("wake".equals(a)) {

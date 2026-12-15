@@ -518,7 +518,7 @@ func (s *scriptRun) failureScreen(ab *scriptAbort) string {
 	if left > failureReadBudget {
 		left = failureReadBudget
 	}
-	res, err := s.a.callPhoneRPCBudget(s.ctx, "get_tree", map[string]any{"max_nodes": failureReadMaxNodes},
+	res, err := s.a.callPhoneRPCBudget(s.ctx, "get_tree", map[string]any{"max_nodes": failureReadMaxNodes, "settle": "fast"},
 		s.opts.Caller, s.opts.LeaseTTLMs, left.Milliseconds())
 	if err != nil || !s.canExposeScreen() {
 		return ""
@@ -824,7 +824,9 @@ func (s *scriptRun) install() error {
 			return vm.ToValue(res)
 		}),
 		"find": phone("find", "find", false, func(call goja.FunctionCall) map[string]any {
-			return s.selectorArg(call.Argument(0), "text")
+			p := s.selectorArg(call.Argument(0), "text")
+			mergeInto(p, s.objArg(call.Argument(1)))
+			return p
 		}, nil),
 		"click": phone("click", "click", true, func(call goja.FunctionCall) map[string]any {
 			p := s.selectorArg(call.Argument(0), "text")
@@ -867,7 +869,9 @@ func (s *scriptRun) install() error {
 			return vm.ToValue(res)
 		}),
 		"globalAction": phone("globalAction", "global_action", true, func(call goja.FunctionCall) map[string]any {
-			return s.selectorArg(call.Argument(0), "action")
+			p := s.selectorArg(call.Argument(0), "action")
+			mergeInto(p, s.objArg(call.Argument(1)))
+			return p
 		}, nil),
 		"openApp": phone("openApp", "open_app", true, func(call goja.FunctionCall) map[string]any {
 			p := s.selectorArg(call.Argument(0), "app")

@@ -51,7 +51,13 @@ windows: system com.android.systemui [0,0,1080,91] | app com.android.settings "S
   Labels inside a clickable row are folded into the row (`a | b`).
 - `phone_click`, `phone_type`, `phone_scroll`, `phone_open_app`, `phone_open_url` and `phone_global_action`
   wait for the screen to settle and return the new tree with `window_changed` / `app_changed`
-  (`return_tree:false` skips both unless a click requests a screenshot, which still waits), so there is no need to call `phone_get_tree` after them.
+  (`return_tree:false` skips both unless a click requests a screenshot or an explicit `settle` is given), so there is no need to call `phone_get_tree` after them.
+- Screen tools (`phone_get_tree`, `phone_wait`, `phone_click`, `phone_type`, `phone_scroll`, `phone_global_action`,
+  `phone_open_app`, `phone_open_url`, `phone_read_list`) accept `settle`: `"normal"` (default — settles on quiet
+  or once structural layout stabilizes during continuous content-only updates such as timers or spinners),
+  `"fast"` (shorter settle, skips blocking cursor glide, ignores content-only churn), or `"none"` (no settle wait).
+  Combining `return_tree:false` with an explicit `settle:"fast"` settles intermediate transitions without
+  building or returning a tree.
 - A `node_id` embeds the generation of the tree it came from and is valid only for the latest tree. An older
   id, a node that left the active window, or a recycled list row fails with `not_sent` / `stale_node` plus a
   fresh tree. A script's read-only `find()` on an unchanged screen (same window, no input since) adds to the
@@ -235,11 +241,11 @@ return {total: total, count: items.length};
 | Function | Does |
 | --- | --- |
 | `status()`, `read(opts)` | `phone_status`; the screen as JSON (`phone_get_tree` with `format: "json"`) |
-| `find(selector)` | Read-only: `{package, count, matches: [{node_id, text, desc, hint, res_id, class, bounds, clickable, editable, enabled}]}`; on an unchanged screen earlier ids stay valid |
+| `find(selector, opts)` | Read-only: `{package, count, matches: [{node_id, text, desc, hint, res_id, class, bounds, clickable, editable, enabled}]}`; on an unchanged screen earlier ids stay valid |
 | `readField(selector, {take, regex, index})` | One match's text (or the `take` field: `text`, `desc`, `hint`, `res_id` or `class`; anything else throws `invalid_args`); with `regex`, its first group |
-| `click(target, opts)`, `type(text, opts)`, `scroll(direction or opts, opts)` | The input tools; a string target is a `text`, a number a `node_id`. Each waits for and returns the settled tree; pass `{return_tree: false}` only for a tap that changes no screen |
-| `wait(text or selector, opts)` | `phone_wait`; `wait("Done")` is `wait({text: "Done"})`, an object may hold selector keys, and `opts` adds `timeout_ms`. Throws `wait_timeout` when the condition did not hold |
-| `globalAction(name)`, `openApp(app)`, `openUrl(url, opts)`, `apps(query)` | As the tools of the same name |
+| `click(target, opts)`, `type(text, opts)`, `scroll(direction or opts, opts)` | The input tools; a string target is a `text`, a number a `node_id`. Each waits for and returns the settled tree; pass `{return_tree: false}` for a tap that changes no screen, `{return_tree: false, settle: "fast"}` to settle without a tree, or `{settle: "fast" \| "none"}` for faster steps |
+| `wait(text or selector, opts)` | `phone_wait`; `wait("Done")` is `wait({text: "Done"})`, an object may hold selector keys, and `opts` adds `timeout_ms` / `settle`. Throws `wait_timeout` when the condition did not hold |
+| `globalAction(name, opts)`, `openApp(app, opts)`, `openUrl(url, opts)`, `apps(query)` | As the tools of the same name |
 | `notifications(opts)`, `replyNotification(opts)`, `readList(opts)` | As the tools of the same name |
 | `sleep(ms)` | At most 5000 ms at a time |
 | `log(...)`, `console.log(...)`, `output(key, value)` | Collected into `logs` (200 lines) and `outputs` (100 keys) |

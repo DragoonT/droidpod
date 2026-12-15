@@ -491,6 +491,7 @@ final class RpcDispatcher {
     }
 
     private JSONObject openApp(JSONObject p) throws Exception {
+        PhoneAccessibilityService.parseSettle(p, true);
         String appQuery = p.optString("app", "");
         if (appQuery.trim().isEmpty()) throw BridgeException.notSent("invalid_args", "app is required.");
         boolean guard = Prefs.sensitiveGuardEnabled(ctx);
@@ -530,6 +531,7 @@ final class RpcDispatcher {
     }
 
     private JSONObject openUrl(JSONObject p) throws Exception {
+        PhoneAccessibilityService.SettleMode settleMode = PhoneAccessibilityService.parseSettle(p, true);
         String url = p.optString("url", "").trim();
         if (url.isEmpty()) throw BridgeException.notSent("invalid_args", "url is required.");
         // Uri.parse, never Intent.parseUri: an intent: URL could name any
@@ -585,7 +587,12 @@ final class RpcDispatcher {
         JSONObject out = new JSONObject();
         out.put("outcome", BridgeException.SENT);
         if (ax != null) {
-            ax.waitForChange(before, 2500);
+            boolean wantTree = p.optBoolean("return_tree", true);
+            boolean waitChange = (wantTree || PhoneAccessibilityService.hasExplicitSettle(p))
+                    && settleMode != PhoneAccessibilityService.SettleMode.NONE;
+            if (waitChange) {
+                ax.waitForChange(before, settleMode == PhoneAccessibilityService.SettleMode.FAST ? 1200 : 2500);
+            }
             ax.finishAction(out, before, SystemClock.uptimeMillis(), p);
         }
         return out;

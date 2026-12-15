@@ -4,7 +4,7 @@ package main
 const mcpInstructions = "DroidPod drives a real Android phone. " +
 	"Input tools return `outcome`: `sent` (delivered once), `not_sent` (rejected before delivery; fix the `error_code`/`hint`, then retry) or `unknown` (may have been delivered: check the screen or `phone_status.last_actions` first, never blindly resend). " +
 	"Screens come as a compact tree, one line per node: `[node_id] Class \"text\" #res_id flags [l,t,r,b]`. " +
-	"Input tools already return the settled tree (`return_tree:false` skips it). " +
+	"Input tools already return the settled tree (`return_tree:false` skips it; `settle:\"fast\"|\"none\"` speeds up rapid steps). " +
 	"A `node_id` is valid only for the latest tree; an old one fails with `stale_node`. " +
 	"Use `phone_wait` instead of polling and `phone_read_list` to collect a whole list. " +
 	"`phone_reply_notification` answers without opening the app; an `operation_id` makes retries idempotent. " +
@@ -76,6 +76,7 @@ func enumProp(desc string, values ...string) map[string]any {
 
 var screenshotIDProp = prop("string", "With coord_space screenshot, pass the source JPEG's screenshot_id to reject coordinates from an older capture.")
 var returnTreeProp = prop("boolean", "Default true: wait for the screen to settle and return the fresh tree. false returns immediately without one.")
+var settleProp = enumProp("Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.", "normal", "fast", "none")
 
 // withinProp limits a selector to the inside of a container.
 var withinProp = map[string]any{
@@ -115,6 +116,7 @@ var mcpTools = []map[string]any{
 			"format":           enumProp("compact (default) or json (one object per node).", "compact", "json"),
 			"only_interactive": prop("boolean", "Default true: interactive or labeled nodes only. false also lists bare containers."),
 			"max_nodes":        prop("integer", "Default 120 (10-300). Over the cap, text-only nodes are dropped first and truncated=true."),
+			"settle":           settleProp,
 		}),
 	},
 	{
@@ -164,6 +166,7 @@ var mcpTools = []map[string]any{
 			"long_click":        prop("boolean", ""),
 			"return_screenshot": prop("boolean", "After a sent click, wait for settling and include a fresh full-screen JPEG (Android 11+). Use screenshot.screenshot_id for the next image action. On screenshot_error the click was sent, so never repeat it just to get an image. Default false."),
 			"return_tree":       prop("boolean", "Return the settled tree (default true). Set false with return_screenshot:true for image only."),
+			"settle":            settleProp,
 		}),
 	},
 	{
@@ -177,6 +180,7 @@ var mcpTools = []map[string]any{
 			"ime_fallback": prop("boolean", "Opt in on Android 13+ when the keyboard is visible but there is no editable node. Omit node_id and target. Requires text and a verifiable non-password text editor. ime_direct omits values and submits only verified edits. Default false."),
 			"submit":       prop("boolean", "Trigger the field's IME action after typing."),
 			"return_tree":  returnTreeProp,
+			"settle":       settleProp,
 		}),
 	},
 	{
@@ -196,6 +200,7 @@ var mcpTools = []map[string]any{
 			"y2":            prop("integer", ""),
 			"duration_ms":   prop("integer", "Coordinate swipe duration (default 300, max 3000)."),
 			"return_tree":   returnTreeProp,
+			"settle":        settleProp,
 		}),
 	},
 	{
@@ -214,6 +219,7 @@ var mcpTools = []map[string]any{
 			"within":      withinProp,
 			"timeout_ms":  prop("integer", "Default 5000, max 10000."),
 			"return_tree": prop("boolean", "Default true. false returns only matched / waited_ms."),
+			"settle":      settleProp,
 		}),
 	},
 	{
@@ -222,6 +228,7 @@ var mcpTools = []map[string]any{
 		"inputSchema": schema([]string{"action"}, map[string]any{
 			"action":      enumProp("", "back", "home", "recents", "notifications", "wake"),
 			"return_tree": returnTreeProp,
+			"settle":      settleProp,
 		}),
 	},
 	{
@@ -237,6 +244,7 @@ var mcpTools = []map[string]any{
 		"inputSchema": schema([]string{"app"}, map[string]any{
 			"app":         prop("string", ""),
 			"return_tree": returnTreeProp,
+			"settle":      settleProp,
 		}),
 	},
 	{
@@ -246,6 +254,7 @@ var mcpTools = []map[string]any{
 			"url":             prop("string", ""),
 			"allow_deep_link": prop("boolean", "Allow a non-http(s) app scheme."),
 			"return_tree":     returnTreeProp,
+			"settle":          settleProp,
 		}),
 	},
 	{
@@ -281,11 +290,12 @@ var mcpTools = []map[string]any{
 			"stop_regex":     prop("string", "Stop after the screen where a row matches this Java regular expression."),
 			"group_selector": map[string]any{"type": []string{"string", "object"}, "description": "Rows matching this (a text, or {text, desc, text_regex, res_id, class}) are section headers such as dates: they are not returned as items, and the rows after one carry its text as group."},
 			"return_tree":    prop("boolean", "Default false. true attaches the final screen."),
+			"settle":         settleProp,
 		}),
 	},
 	{
 		"name":        "phone_script",
-		"description": "Run a synchronous JavaScript (ES5.1+, no async) on the phone in one call; `return` gives result. Use it once the path is known, for multi-step flows, loops and branching; under the default run_approve_save policy it runs at once. Globals: status(), read(opts) (screen json, nodes[]), find(selector) -> {count, matches[]} (each node's own text/desc; read() folds a row's labels into 'a | b'), click(target, opts), type(text, opts), scroll(direction|opts, opts), wait(text|selector, opts), globalAction(name), openApp(app), openUrl(url, opts), apps(query), notifications(opts), replyNotification(opts), readList(opts), readField(selector, {take, regex, index}), sleep(ms <= 5000), log()/console.log(), output(key, value), args. Take screenshots outside the script with phone_screenshot or phone_click with return_screenshot:true. click and scroll accept coord_space and screenshot_id. type accepts ime_fallback. A selector is a text string or {text, desc, hint, text_regex, res_id, class, within, index}. Inputs wait for the settled tree; pass {return_tree:false} only for taps that change no screen. Return the final state (return read(), or the last click()). A failing step throws an Error with code/outcome/hint/result you may catch (e.g. optional popups). The script stops for good on timeout, pause, an unknown outcome, the input cap, or blocked_app / protected_ui / device_locked / insufficient_scope. Returns {ok, outcome, result, outputs, logs, calls, mutating_calls, duration_ms, error_code?, error?, failed_call?, screen_summary?}; outcome covers inputs only (not_sent: none was delivered, also after a successful read-only script). With phone:read only, input functions fail with insufficient_scope. The owner's script policy may answer script_policy_blocked with an approval_url for the user; retry with approval_id once they approve.",
+		"description": "Run a synchronous JavaScript (ES5.1+, no async) on the phone in one call; `return` gives result. Use it once the path is known, for multi-step flows, loops and branching; under the default run_approve_save policy it runs at once. Globals: status(), read(opts) (screen json, nodes[]), find(selector, opts) -> {count, matches[]} (each node's own text/desc; read() folds a row's labels into 'a | b'), click(target, opts), type(text, opts), scroll(direction|opts, opts), wait(text|selector, opts), globalAction(name, opts), openApp(app, opts), openUrl(url, opts), apps(query), notifications(opts), replyNotification(opts), readList(opts), readField(selector, {take, regex, index}), sleep(ms <= 5000), log()/console.log(), output(key, value), args. Take screenshots outside the script with phone_screenshot or phone_click with return_screenshot:true. click and scroll accept coord_space and screenshot_id. type accepts ime_fallback. A selector is a text string or {text, desc, hint, text_regex, res_id, class, within, index}. Inputs wait for the settled tree; pass {return_tree:false} for taps that change no screen, {return_tree:false, settle:\"fast\"} to settle intermediate steps without returning a tree, or {settle:\"fast\"|\"none\"} for faster steps. Return the final state (return read(), or the last click()). A failing step throws an Error with code/outcome/hint/result you may catch (e.g. optional popups). The script stops for good on timeout, pause, an unknown outcome, the input cap, or blocked_app / protected_ui / device_locked / insufficient_scope. Returns {ok, outcome, result, outputs, logs, calls, mutating_calls, duration_ms, error_code?, error?, failed_call?, screen_summary?}; outcome covers inputs only (not_sent: none was delivered, also after a successful read-only script). With phone:read only, input functions fail with insufficient_scope. The owner's script policy may answer script_policy_blocked with an approval_url for the user; retry with approval_id once they approve.",
 		"inputSchema": schema([]string{"code"}, map[string]any{
 			"code":        prop("string", "Script body (max 32 KiB). Top-level return is allowed."),
 			"args":        scriptArgsProp,

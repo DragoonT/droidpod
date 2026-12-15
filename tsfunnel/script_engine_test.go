@@ -728,3 +728,68 @@ func TestScriptFocusHintSurvivesCaughtAndUncaughtFailure(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestScriptForwardsSettleAndOptions(t *testing.T) {
+	var seen []bridgeRequest
+	app, _ := newScriptApp(t, func(req bridgeRequest) any {
+		seen = append(seen, req)
+		switch req.Action {
+		case "find":
+			return map[string]any{"count": 1, "matches": []any{map[string]any{"node_id": 1001, "text": "OK"}}}
+		case "get_tree":
+			return map[string]any{"screen": map[string]any{"package": "com.example.shop", "tree": "[1001] Button \"OK\""}}
+		default:
+			return map[string]any{"outcome": outcomeSent}
+		}
+	})
+	out := runTestScript(t, app, fullCaller, `
+		find("OK", {settle: "fast"});
+		click("OK", {return_tree: false, settle: "fast"});
+		globalAction("back", {return_tree: false, settle: "fast"});
+		openApp("Shop", {return_tree: false, settle: "none"});
+		openUrl("https://example.com", {return_tree: false});
+		return read({settle: "none"});
+	`, nil)
+	if out["ok"] != true {
+		t.Fatalf("script failed: %v", out)
+	}
+	if len(seen) != 6 {
+		t.Fatalf("got %d calls, want 6: %v", len(seen), seen)
+	}
+	if seen[0].Action != "find" || seen[0].Params["text"] != "OK" || seen[0].Params["settle"] != "fast" {
+		t.Errorf("find call = %#v", seen[0])
+	}
+	if seen[1].Action != "click" || seen[1].Params["return_tree"] != false || seen[1].Params["settle"] != "fast" {
+		t.Errorf("click call = %#v", seen[1])
+	}
+	if seen[2].Action != "global_action" || seen[2].Params["action"] != "back" || seen[2].Params["return_tree"] != false || seen[2].Params["settle"] != "fast" {
+		t.Errorf("global_action call = %#v", seen[2])
+	}
+	if seen[3].Action != "open_app" || seen[3].Params["app"] != "Shop" || seen[3].Params["return_tree"] != false || seen[3].Params["settle"] != "none" {
+		t.Errorf("open_app call = %#v", seen[3])
+	}
+	if seen[4].Action != "open_url" || seen[4].Params["return_tree"] != false {
+		t.Errorf("open_url call = %#v", seen[4])
+	}
+	if seen[5].Action != "get_tree" || seen[5].Params["settle"] != "none" {
+		t.Errorf("read call = %#v", seen[5])
+	}
+}
+
+func TestScriptFailureScreenUsesFastSettle(t *testing.T) {
+	var getTreeParams map[string]any
+	app, _ := newScriptApp(t, func(req bridgeRequest) any {
+		if req.Action == "get_tree" {
+			getTreeParams = req.Params
+			return map[string]any{"screen": map[string]any{"package": "com.example.shop", "tree": "[1] TextView \"Live\""}}
+		}
+		return map[string]any{"outcome": outcomeNotSent, "error_code": "no_match", "error": "missing"}
+	})
+	out := runTestScript(t, app, fullCaller, `click("Missing", {return_tree: false});`, nil)
+	if out["ok"] != false || out["error_code"] != "no_match" {
+		t.Fatalf("unexpected outcome: %v", out)
+	}
+	if getTreeParams == nil || getTreeParams["settle"] != "fast" {
+		t.Fatalf("failureScreen get_tree params = %#v, want settle=fast", getTreeParams)
+	}
+}
