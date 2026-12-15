@@ -1141,9 +1141,9 @@ public class MainActivity extends Activity {
     private String appVersionName() {
         try {
             String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return TextUtils.isEmpty(v) ? "0.7.14" : v;
+            return TextUtils.isEmpty(v) ? "0.7.15" : v;
         } catch (Exception e) {
-            return "0.7.14";
+            return "0.7.15";
         }
     }
 
