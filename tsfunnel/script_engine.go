@@ -849,6 +849,35 @@ func (s *scriptRun) install() error {
 			mergeInto(p, s.objArg(call.Argument(1)))
 			return p
 		}, nil),
+		"drag": phone("drag", "drag", true, func(call goja.FunctionCall) map[string]any {
+			p := s.objArg(call.Argument(0))
+			if v := p["return_screenshot"]; v != nil && v != false {
+				s.throw("drag", "invalid_args", outcomeNotSent, "Use phone_drag outside a script to return an image.", nil)
+			}
+			return p
+		}, nil),
+		"pinch": phone("pinch", "pinch", true, func(call goja.FunctionCall) map[string]any {
+			p := map[string]any{}
+			if arg := call.Argument(0); arg != nil && !goja.IsUndefined(arg) && !goja.IsNull(arg) {
+				if _, isObj := arg.(*goja.Object); isObj {
+					mergeInto(p, s.objArg(arg))
+				} else if x, ok := arg.Export().(int64); ok {
+					p["scale"] = float64(x)
+				} else if x, ok := arg.Export().(float64); ok {
+					p["scale"] = x
+				}
+			}
+			mergeInto(p, s.objArg(call.Argument(1)))
+			if v := p["return_screenshot"]; v != nil && v != false {
+				s.throw("pinch", "invalid_args", outcomeNotSent, "Use phone_pinch outside a script to return an image.", nil)
+			}
+			return p
+		}, nil),
+		"key": phone("key", "key", true, func(call goja.FunctionCall) map[string]any {
+			p := s.selectorArg(call.Argument(0), "key")
+			mergeInto(p, s.objArg(call.Argument(1)))
+			return p
+		}, nil),
 		"wait": phone("wait", "wait", false, func(call goja.FunctionCall) map[string]any {
 			p := map[string]any{"return_tree": false}
 			// wait("Done") is wait({text: "Done"}); an object is a condition

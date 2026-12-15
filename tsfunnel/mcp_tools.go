@@ -30,6 +30,9 @@ var toolActions = map[string]toolSpec{
 	"phone_click":              {"click", true, screenControl, false},
 	"phone_type":               {"type", true, screenControl, false},
 	"phone_scroll":             {"scroll", true, screenControl, false},
+	"phone_drag":               {"drag", true, screenControl, false},
+	"phone_pinch":              {"pinch", true, screenControl, false},
+	"phone_key":                {"key", true, screenControl, false},
 	"phone_global_action":      {"global_action", true, screenControl, false},
 	"phone_open_app":           {"open_app", true, screenControl, false},
 	"phone_open_url":           {"open_url", true, screenControl, false},
@@ -77,6 +80,7 @@ func enumProp(desc string, values ...string) map[string]any {
 var screenshotIDProp = prop("string", "With coord_space screenshot, pass the source JPEG's screenshot_id to reject coordinates from an older capture.")
 var returnTreeProp = prop("boolean", "Default true: wait for the screen to settle and return the fresh tree. false returns immediately without one.")
 var settleProp = enumProp("Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.", "normal", "fast", "none")
+var returnScreenshotProp = prop("boolean", "After a sent action, wait for settling and include a fresh full-screen JPEG (Android 11+). Use screenshot.screenshot_id for the next image action. On screenshot_error the action was sent, so never repeat it just to get an image. Default false.")
 
 // withinProp limits a selector to the inside of a container.
 var withinProp = map[string]any{
@@ -121,9 +125,9 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "phone_screenshot",
-		"description": "Visual fallback: a JPEG of the screen, for when the tree is empty or not enough (canvas, WebView, images). Zoom with center_x, center_y and zoom, or specify crop. Each capture replaces the previous image. For phone_click or phone_scroll, pass image pixels with coord_space:\"screenshot\" and the returned screenshot_id.",
+		"description": "Visual fallback: a JPEG of the screen, for when the tree is empty or not enough (canvas, WebView, images). Zoom with center_x, center_y and zoom, or specify crop. Each capture replaces this client's previous image and is invalidated if screen size, orientation, foreground app or active window changes. For phone_click, phone_scroll, phone_drag or phone_pinch, pass image pixels with coord_space:\"screenshot\" and the returned screenshot_id.",
 		"inputSchema": schema(nil, map[string]any{
-			"max_width":     prop("integer", "Max width in pixels (default 540, clamped to 240-1080)."),
+			"max_width":     prop("integer", "Max width in pixels (default 720, clamped to 240-1080)."),
 			"quality":       prop("integer", "JPEG quality 30-95 (default 75)."),
 			"grid_step":     map[string]any{"type": "integer", "minimum": 10, "maximum": 200, "description": "Grid spacing in returned image pixels (10-200). Enables the grid. Omit for automatic spacing with grid:true."},
 			"center_x":      prop("integer", "Zoom center X. Supply center_y and zoom too. Do not combine with crop."),
@@ -163,8 +167,9 @@ var mcpTools = []map[string]any{
 			"y":                 prop("integer", ""),
 			"screenshot_id":     screenshotIDProp,
 			"coord_space":       enumProp("What x/y are measured in: screen pixels (default) or pixels of this client's latest image, relative to its top-left even for a crop.", "screen", "screenshot"),
-			"long_click":        prop("boolean", ""),
-			"return_screenshot": prop("boolean", "After a sent click, wait for settling and include a fresh full-screen JPEG (Android 11+). Use screenshot.screenshot_id for the next image action. On screenshot_error the click was sent, so never repeat it just to get an image. Default false."),
+			"long_click":        prop("boolean", "Long-press the target. Cannot be combined with double_click."),
+			"double_click":      prop("boolean", "Double-tap the target in a single gesture. Cannot be combined with long_click."),
+			"return_screenshot": returnScreenshotProp,
 			"return_tree":       prop("boolean", "Return the settled tree (default true). Set false with return_screenshot:true for image only."),
 			"settle":            settleProp,
 		}),
@@ -204,6 +209,53 @@ var mcpTools = []map[string]any{
 		}),
 	},
 	{
+		"name":        "phone_drag",
+		"description": "Press and drag from a start target (from_node_id, from selector, or x1/y1) to an end target (to_node_id, to selector, or x2/y2). By default holds 500ms before moving so Android recognizes long-press drags (list reordering, moving icons); set hold_ms:0 for immediate drags such as sliders or canvases.",
+		"inputSchema": schema(nil, map[string]any{
+			"from_node_id":      prop("integer", "Start node_id from the latest tree."),
+			"from":              selectorProp("Selector for the drag start node."),
+			"x1":                prop("integer", "Start X coordinate; pair with y1."),
+			"y1":                prop("integer", "Start Y coordinate."),
+			"to_node_id":        prop("integer", "End node_id from the latest tree."),
+			"to":                selectorProp("Selector for the drag end node."),
+			"x2":                prop("integer", "End X coordinate; pair with y2."),
+			"y2":                prop("integer", "End Y coordinate."),
+			"coord_space":       enumProp("Coordinate space for x1/y1 and/or x2/y2: screen pixels (default) or pixels local to this client's latest JPEG.", "screen", "screenshot"),
+			"screenshot_id":     screenshotIDProp,
+			"hold_ms":           prop("integer", "Milliseconds to hold at start before moving (default 500, range 0-3000). Use 0 for immediate slider/canvas drags."),
+			"duration_ms":       prop("integer", "Movement duration in milliseconds after hold (default 500, range 50-5000)."),
+			"return_screenshot": returnScreenshotProp,
+			"return_tree":       prop("boolean", "Return the settled tree (default true). Set false with return_screenshot:true for image only."),
+			"settle":            settleProp,
+		}),
+	},
+	{
+		"name":        "phone_pinch",
+		"description": "Two-finger pinch-to-zoom gesture on maps, photos, WebViews or canvases. scale > 1 zooms in (spreads two fingers apart); scale < 1 zooms out (brings two fingers together). Centers on node_id, center_x/center_y, or the usable screen center by default.",
+		"inputSchema": schema([]string{"scale"}, map[string]any{
+			"scale":             map[string]any{"type": "number", "minimum": 0.1, "maximum": 10, "description": "Zoom factor: >1 zooms in (spread), <1 zooms out (pinch). Cannot be 1.0."},
+			"node_id":           prop("integer", "Center and bound the pinch inside this visible node from the latest tree."),
+			"center_x":          prop("integer", "Pinch center X; pair with center_y. Cannot combine with node_id."),
+			"center_y":          prop("integer", "Pinch center Y."),
+			"coord_space":       enumProp("Coordinate space for center_x/center_y: screen pixels (default) or pixels local to this client's latest JPEG.", "screen", "screenshot"),
+			"screenshot_id":     screenshotIDProp,
+			"duration_ms":       prop("integer", "Pinch duration in milliseconds (default 400, range 100-2000)."),
+			"return_screenshot": returnScreenshotProp,
+			"return_tree":       prop("boolean", "Return the settled tree (default true). Set false with return_screenshot:true for image only."),
+			"settle":            settleProp,
+		}),
+	},
+	{
+		"name":        "phone_key",
+		"description": "Send a special key (Android 13+). Editor keys (enter, backspace, delete, tab, escape, move_home, move_end, page_up, page_down, select_all) require an active non-password text editor. D-pad keys (dpad_up, dpad_down, dpad_left, dpad_right, dpad_center) move the cursor in an active editor or navigate app focus when no editor is active. Refused on password fields, DroidPod's own UI and protected apps.",
+		"inputSchema": schema([]string{"key"}, map[string]any{
+			"key":         enumProp("Special key to send.", "enter", "backspace", "delete", "tab", "escape", "move_home", "move_end", "page_up", "page_down", "select_all", "dpad_up", "dpad_down", "dpad_left", "dpad_right", "dpad_center"),
+			"repeat":      map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "description": "Number of times to send the key (default 1, max 20; select_all cannot repeat)."},
+			"return_tree": returnTreeProp,
+			"settle":      settleProp,
+		}),
+	},
+	{
 		"name":        "phone_wait",
 		"description": "Wait up to timeout_ms until every given condition holds, then return the screen: text is visible, text_gone is no longer visible, package is the foreground app, a node matching the selector keys (desc, hint, text_regex, res_id, class, within; with text too when one is given) is visible. Set exact:true to require exact (case-insensitive) text matching instead of substring matching. matched:false with budget_exhausted:true means it timed out. Use this instead of polling phone_get_tree. Plain text inside input fields does not count; a selector key such as hint or res_id can name a field.",
 		"inputSchema": schema(nil, map[string]any{
@@ -224,9 +276,9 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "phone_global_action",
-		"description": "System action: back, home, recents, notifications (open the shade) or wake. wake reports honestly whether the screen came on and cannot unlock a locked phone.",
+		"description": "System action: back, home, recents, notifications (open the shade), quick_settings (open quick settings), dismiss_notifications (close the shade, Android 12+) or wake. wake reports honestly whether the screen came on and cannot unlock a locked phone.",
 		"inputSchema": schema([]string{"action"}, map[string]any{
-			"action":      enumProp("", "back", "home", "recents", "notifications", "wake"),
+			"action":      enumProp("", "back", "home", "recents", "notifications", "quick_settings", "dismiss_notifications", "wake"),
 			"return_tree": returnTreeProp,
 			"settle":      settleProp,
 		}),
@@ -295,7 +347,7 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "phone_script",
-		"description": "Run a synchronous JavaScript (ES5.1+, no async) on the phone in one call; `return` gives result. Use it once the path is known, for multi-step flows, loops and branching; under the default run_approve_save policy it runs at once. Globals: status(), read(opts) (screen json, nodes[]), find(selector, opts) -> {count, matches[]} (each node's own text/desc; read() folds a row's labels into 'a | b'), click(target, opts), type(text, opts), scroll(direction|opts, opts), wait(text|selector, opts), globalAction(name, opts), openApp(app, opts), openUrl(url, opts), apps(query), notifications(opts), replyNotification(opts), readList(opts), readField(selector, {take, regex, index}), sleep(ms <= 5000), log()/console.log(), output(key, value), args. Take screenshots outside the script with phone_screenshot or phone_click with return_screenshot:true. click and scroll accept coord_space and screenshot_id. type accepts ime_fallback. A selector is a text string or {text, desc, hint, text_regex, res_id, class, within, index}. Inputs wait for the settled tree; pass {return_tree:false} for taps that change no screen, {return_tree:false, settle:\"fast\"} to settle intermediate steps without returning a tree, or {settle:\"fast\"|\"none\"} for faster steps. Return the final state (return read(), or the last click()). A failing step throws an Error with code/outcome/hint/result you may catch (e.g. optional popups). The script stops for good on timeout, pause, an unknown outcome, the input cap, or blocked_app / protected_ui / device_locked / insufficient_scope. Returns {ok, outcome, result, outputs, logs, calls, mutating_calls, duration_ms, error_code?, error?, failed_call?, screen_summary?}; outcome covers inputs only (not_sent: none was delivered, also after a successful read-only script). With phone:read only, input functions fail with insufficient_scope. The owner's script policy may answer script_policy_blocked with an approval_url for the user; retry with approval_id once they approve.",
+		"description": "Run a synchronous JavaScript (ES5.1+, no async) on the phone in one call; `return` gives result. Use it once the path is known, for multi-step flows, loops and branching; under the default run_approve_save policy it runs at once. Globals: status(), read(opts) (screen json, nodes[]), find(selector, opts) -> {count, matches[]} (each node's own text/desc; read() folds a row's labels into 'a | b'), click(target, opts), type(text, opts), scroll(direction|opts, opts), drag(opts), pinch(scale|opts, opts), key(name, opts), wait(text|selector, opts), globalAction(name, opts), openApp(app, opts), openUrl(url, opts), apps(query), notifications(opts), replyNotification(opts), readList(opts), readField(selector, {take, regex, index}), sleep(ms <= 5000), log()/console.log(), output(key, value), args. Take screenshots outside the script with phone_screenshot or return_screenshot:true on phone_click/phone_drag/phone_pinch. click supports double_click and long_click; click, scroll, drag and pinch accept coord_space and screenshot_id. type accepts ime_fallback. A selector is a text string or {text, desc, hint, text_regex, res_id, class, within, index}. Inputs wait for the settled tree; pass {return_tree:false} for taps that change no screen, {return_tree:false, settle:\"fast\"} to settle intermediate steps without returning a tree, or {settle:\"fast\"|\"none\"} for faster steps. Return the final state (return read(), or the last click()). A failing step throws an Error with code/outcome/hint/result you may catch (e.g. optional popups). The script stops for good on timeout, pause, an unknown outcome, the input cap, or blocked_app / protected_ui / device_locked / insufficient_scope. Returns {ok, outcome, result, outputs, logs, calls, mutating_calls, duration_ms, error_code?, error?, failed_call?, screen_summary?}; outcome covers inputs only (not_sent: none was delivered, also after a successful read-only script). With phone:read only, input functions fail with insufficient_scope. The owner's script policy may answer script_policy_blocked with an approval_url for the user; retry with approval_id once they approve.",
 		"inputSchema": schema([]string{"code"}, map[string]any{
 			"code":        prop("string", "Script body (max 32 KiB). Top-level return is allowed."),
 			"args":        scriptArgsProp,

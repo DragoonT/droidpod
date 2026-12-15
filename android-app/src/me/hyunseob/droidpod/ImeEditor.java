@@ -1,7 +1,9 @@
 package me.hyunseob.droidpod;
 
 import android.accessibilityservice.InputMethod;
+import android.os.SystemClock;
 import android.text.InputType;
+import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.SurroundingText;
 
@@ -17,6 +19,7 @@ final class ImeEditor {
         void select(int start, int end);
         void commit(String text);
         void submit(int action);
+        void sendKey(KeyEvent event);
     }
 
     interface Check {
@@ -31,6 +34,7 @@ final class ImeEditor {
             public void select(int start, int end) { ic.setSelection(start, end); }
             public void commit(String text) { ic.commitText(text, 1, null); }
             public void submit(int action) { ic.performEditorAction(action); }
+            public void sendKey(KeyEvent event) { ic.sendKeyEvent(event); }
         });
     }
 
@@ -127,6 +131,26 @@ final class ImeEditor {
     void submit() throws BridgeException {
         try {
             connection.submit(action);
+        } catch (RuntimeException e) {
+            throw uncertain();
+        }
+    }
+
+    void sendKey(int keyCode) throws BridgeException {
+        if (password) throw BridgeException.notSent("ime_password", "Cannot send keys to a password field.");
+        long t = SystemClock.uptimeMillis();
+        try {
+            connection.sendKey(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, keyCode, 0));
+            connection.sendKey(new KeyEvent(t, t, KeyEvent.ACTION_UP, keyCode, 0));
+        } catch (RuntimeException e) {
+            throw uncertain();
+        }
+    }
+
+    void selectAllOnly() throws BridgeException {
+        if (password) throw BridgeException.notSent("ime_password", "Cannot select text in a password field.");
+        try {
+            connection.selectAll();
         } catch (RuntimeException e) {
             throw uncertain();
         }

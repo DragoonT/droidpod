@@ -46,7 +46,7 @@
         "name": "phone_get_tree"
       },
       {
-        "description": "Visual fallback: a JPEG of the screen, for when the tree is empty or not enough (canvas, WebView, images). Zoom with center_x, center_y and zoom, or specify crop. Each capture replaces the previous image. For phone_click or phone_scroll, pass image pixels with coord_space:\"screenshot\" and the returned screenshot_id.",
+        "description": "Visual fallback: a JPEG of the screen, for when the tree is empty or not enough (canvas, WebView, images). Zoom with center_x, center_y and zoom, or specify crop. Each capture replaces this client's previous image and is invalidated if screen size, orientation, foreground app or active window changes. For phone_click, phone_scroll, phone_drag or phone_pinch, pass image pixels with coord_space:\"screenshot\" and the returned screenshot_id.",
         "inputSchema": {
           "properties": {
             "center_x": {
@@ -118,7 +118,7 @@
               "type": "integer"
             },
             "max_width": {
-              "description": "Max width in pixels (default 540, clamped to 240-1080).",
+              "description": "Max width in pixels (default 720, clamped to 240-1080).",
               "type": "integer"
             },
             "quality": {
@@ -160,11 +160,16 @@
               "description": "Content description; exact match wins over substring.",
               "type": "string"
             },
+            "double_click": {
+              "description": "Double-tap the target in a single gesture. Cannot be combined with long_click.",
+              "type": "boolean"
+            },
             "index": {
               "description": "0-based index among the matches in reading order (top to bottom, then left to right).",
               "type": "integer"
             },
             "long_click": {
+              "description": "Long-press the target. Cannot be combined with double_click.",
               "type": "boolean"
             },
             "node_id": {
@@ -176,7 +181,7 @@
               "type": "string"
             },
             "return_screenshot": {
-              "description": "After a sent click, wait for settling and include a fresh full-screen JPEG (Android 11+). Use screenshot.screenshot_id for the next image action. On screenshot_error the click was sent, so never repeat it just to get an image. Default false.",
+              "description": "After a sent action, wait for settling and include a fresh full-screen JPEG (Android 11+). Use screenshot.screenshot_id for the next image action. On screenshot_error the action was sent, so never repeat it just to get an image. Default false.",
               "type": "boolean"
             },
             "return_tree": {
@@ -376,6 +381,259 @@
         "name": "phone_scroll"
       },
       {
+        "description": "Press and drag from a start target (from_node_id, from selector, or x1/y1) to an end target (to_node_id, to selector, or x2/y2). By default holds 500ms before moving so Android recognizes long-press drags (list reordering, moving icons); set hold_ms:0 for immediate drags such as sliders or canvases.",
+        "inputSchema": {
+          "properties": {
+            "coord_space": {
+              "description": "Coordinate space for x1/y1 and/or x2/y2: screen pixels (default) or pixels local to this client's latest JPEG.",
+              "enum": [
+                "screen",
+                "screenshot"
+              ],
+              "type": "string"
+            },
+            "duration_ms": {
+              "description": "Movement duration in milliseconds after hold (default 500, range 50-5000).",
+              "type": "integer"
+            },
+            "from": {
+              "description": "Selector for the drag start node.",
+              "properties": {
+                "class": {
+                  "type": "string"
+                },
+                "desc": {
+                  "type": "string"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "index": {
+                  "type": "integer"
+                },
+                "res_id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "text_regex": {
+                  "type": "string"
+                },
+                "within": {
+                  "description": "Only match inside this container: a string matched against an ancestor's text or description (or \"#res_id\"), or an object {text, desc, res_id, class}. A list row's label works too: the row holding it is searched.",
+                  "type": [
+                    "string",
+                    "object"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "from_node_id": {
+              "description": "Start node_id from the latest tree.",
+              "type": "integer"
+            },
+            "hold_ms": {
+              "description": "Milliseconds to hold at start before moving (default 500, range 0-3000). Use 0 for immediate slider/canvas drags.",
+              "type": "integer"
+            },
+            "return_screenshot": {
+              "description": "After a sent action, wait for settling and include a fresh full-screen JPEG (Android 11+). Use screenshot.screenshot_id for the next image action. On screenshot_error the action was sent, so never repeat it just to get an image. Default false.",
+              "type": "boolean"
+            },
+            "return_tree": {
+              "description": "Return the settled tree (default true). Set false with return_screenshot:true for image only.",
+              "type": "boolean"
+            },
+            "screenshot_id": {
+              "description": "With coord_space screenshot, pass the source JPEG's screenshot_id to reject coordinates from an older capture.",
+              "type": "string"
+            },
+            "settle": {
+              "description": "Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.",
+              "enum": [
+                "normal",
+                "fast",
+                "none"
+              ],
+              "type": "string"
+            },
+            "to": {
+              "description": "Selector for the drag end node.",
+              "properties": {
+                "class": {
+                  "type": "string"
+                },
+                "desc": {
+                  "type": "string"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "index": {
+                  "type": "integer"
+                },
+                "res_id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "text_regex": {
+                  "type": "string"
+                },
+                "within": {
+                  "description": "Only match inside this container: a string matched against an ancestor's text or description (or \"#res_id\"), or an object {text, desc, res_id, class}. A list row's label works too: the row holding it is searched.",
+                  "type": [
+                    "string",
+                    "object"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "to_node_id": {
+              "description": "End node_id from the latest tree.",
+              "type": "integer"
+            },
+            "x1": {
+              "description": "Start X coordinate; pair with y1.",
+              "type": "integer"
+            },
+            "x2": {
+              "description": "End X coordinate; pair with y2.",
+              "type": "integer"
+            },
+            "y1": {
+              "description": "Start Y coordinate.",
+              "type": "integer"
+            },
+            "y2": {
+              "description": "End Y coordinate.",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "name": "phone_drag"
+      },
+      {
+        "description": "Two-finger pinch-to-zoom gesture on maps, photos, WebViews or canvases. scale > 1 zooms in (spreads two fingers apart); scale < 1 zooms out (brings two fingers together). Centers on node_id, center_x/center_y, or the usable screen center by default.",
+        "inputSchema": {
+          "properties": {
+            "center_x": {
+              "description": "Pinch center X; pair with center_y. Cannot combine with node_id.",
+              "type": "integer"
+            },
+            "center_y": {
+              "description": "Pinch center Y.",
+              "type": "integer"
+            },
+            "coord_space": {
+              "description": "Coordinate space for center_x/center_y: screen pixels (default) or pixels local to this client's latest JPEG.",
+              "enum": [
+                "screen",
+                "screenshot"
+              ],
+              "type": "string"
+            },
+            "duration_ms": {
+              "description": "Pinch duration in milliseconds (default 400, range 100-2000).",
+              "type": "integer"
+            },
+            "node_id": {
+              "description": "Center and bound the pinch inside this visible node from the latest tree.",
+              "type": "integer"
+            },
+            "return_screenshot": {
+              "description": "After a sent action, wait for settling and include a fresh full-screen JPEG (Android 11+). Use screenshot.screenshot_id for the next image action. On screenshot_error the action was sent, so never repeat it just to get an image. Default false.",
+              "type": "boolean"
+            },
+            "return_tree": {
+              "description": "Return the settled tree (default true). Set false with return_screenshot:true for image only.",
+              "type": "boolean"
+            },
+            "scale": {
+              "description": "Zoom factor: >1 zooms in (spread), <1 zooms out (pinch). Cannot be 1.0.",
+              "maximum": 10,
+              "minimum": 0.1,
+              "type": "number"
+            },
+            "screenshot_id": {
+              "description": "With coord_space screenshot, pass the source JPEG's screenshot_id to reject coordinates from an older capture.",
+              "type": "string"
+            },
+            "settle": {
+              "description": "Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.",
+              "enum": [
+                "normal",
+                "fast",
+                "none"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "scale"
+          ],
+          "type": "object"
+        },
+        "name": "phone_pinch"
+      },
+      {
+        "description": "Send a special key (Android 13+). Editor keys (enter, backspace, delete, tab, escape, move_home, move_end, page_up, page_down, select_all) require an active non-password text editor. D-pad keys (dpad_up, dpad_down, dpad_left, dpad_right, dpad_center) move the cursor in an active editor or navigate app focus when no editor is active. Refused on password fields, DroidPod's own UI and protected apps.",
+        "inputSchema": {
+          "properties": {
+            "key": {
+              "description": "Special key to send.",
+              "enum": [
+                "enter",
+                "backspace",
+                "delete",
+                "tab",
+                "escape",
+                "move_home",
+                "move_end",
+                "page_up",
+                "page_down",
+                "select_all",
+                "dpad_up",
+                "dpad_down",
+                "dpad_left",
+                "dpad_right",
+                "dpad_center"
+              ],
+              "type": "string"
+            },
+            "repeat": {
+              "description": "Number of times to send the key (default 1, max 20; select_all cannot repeat).",
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "return_tree": {
+              "description": "Default true: wait for the screen to settle and return the fresh tree. false returns immediately without one.",
+              "type": "boolean"
+            },
+            "settle": {
+              "description": "Screen settle wait: normal (default), fast (shorter wait, skips cursor glide delay, ignores content-only updates), or none (no settle wait). With return_tree:false, an explicit settle still waits without returning a tree.",
+              "enum": [
+                "normal",
+                "fast",
+                "none"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "type": "object"
+        },
+        "name": "phone_key"
+      },
+      {
         "description": "Wait up to timeout_ms until every given condition holds, then return the screen: text is visible, text_gone is no longer visible, package is the foreground app, a node matching the selector keys (desc, hint, text_regex, res_id, class, within; with text too when one is given) is visible. Set exact:true to require exact (case-insensitive) text matching instead of substring matching. matched:false with budget_exhausted:true means it timed out. Use this instead of polling phone_get_tree. Plain text inside input fields does not count; a selector key such as hint or res_id can name a field.",
         "inputSchema": {
           "properties": {
@@ -440,7 +698,7 @@
         "name": "phone_wait"
       },
       {
-        "description": "System action: back, home, recents, notifications (open the shade) or wake. wake reports honestly whether the screen came on and cannot unlock a locked phone.",
+        "description": "System action: back, home, recents, notifications (open the shade), quick_settings (open quick settings), dismiss_notifications (close the shade, Android 12+) or wake. wake reports honestly whether the screen came on and cannot unlock a locked phone.",
         "inputSchema": {
           "properties": {
             "action": {
@@ -449,6 +707,8 @@
                 "home",
                 "recents",
                 "notifications",
+                "quick_settings",
+                "dismiss_notifications",
                 "wake"
               ],
               "type": "string"
@@ -662,7 +922,7 @@
         "name": "phone_read_list"
       },
       {
-        "description": "Run a synchronous JavaScript (ES5.1+, no async) on the phone in one call; `return` gives result. Use it once the path is known, for multi-step flows, loops and branching; under the default run_approve_save policy it runs at once. Globals: status(), read(opts) (screen json, nodes[]), find(selector, opts) -> {count, matches[]} (each node's own text/desc; read() folds a row's labels into 'a | b'), click(target, opts), type(text, opts), scroll(direction|opts, opts), wait(text|selector, opts), globalAction(name, opts), openApp(app, opts), openUrl(url, opts), apps(query), notifications(opts), replyNotification(opts), readList(opts), readField(selector, {take, regex, index}), sleep(ms <= 5000), log()/console.log(), output(key, value), args. Take screenshots outside the script with phone_screenshot or phone_click with return_screenshot:true. click and scroll accept coord_space and screenshot_id. type accepts ime_fallback. A selector is a text string or {text, desc, hint, text_regex, res_id, class, within, index}. Inputs wait for the settled tree; pass {return_tree:false} for taps that change no screen, {return_tree:false, settle:\"fast\"} to settle intermediate steps without returning a tree, or {settle:\"fast\"|\"none\"} for faster steps. Return the final state (return read(), or the last click()). A failing step throws an Error with code/outcome/hint/result you may catch (e.g. optional popups). The script stops for good on timeout, pause, an unknown outcome, the input cap, or blocked_app / protected_ui / device_locked / insufficient_scope. Returns {ok, outcome, result, outputs, logs, calls, mutating_calls, duration_ms, error_code?, error?, failed_call?, screen_summary?}; outcome covers inputs only (not_sent: none was delivered, also after a successful read-only script). With phone:read only, input functions fail with insufficient_scope. The owner's script policy may answer script_policy_blocked with an approval_url for the user; retry with approval_id once they approve.",
+        "description": "Run a synchronous JavaScript (ES5.1+, no async) on the phone in one call; `return` gives result. Use it once the path is known, for multi-step flows, loops and branching; under the default run_approve_save policy it runs at once. Globals: status(), read(opts) (screen json, nodes[]), find(selector, opts) -> {count, matches[]} (each node's own text/desc; read() folds a row's labels into 'a | b'), click(target, opts), type(text, opts), scroll(direction|opts, opts), drag(opts), pinch(scale|opts, opts), key(name, opts), wait(text|selector, opts), globalAction(name, opts), openApp(app, opts), openUrl(url, opts), apps(query), notifications(opts), replyNotification(opts), readList(opts), readField(selector, {take, regex, index}), sleep(ms <= 5000), log()/console.log(), output(key, value), args. Take screenshots outside the script with phone_screenshot or return_screenshot:true on phone_click/phone_drag/phone_pinch. click supports double_click and long_click; click, scroll, drag and pinch accept coord_space and screenshot_id. type accepts ime_fallback. A selector is a text string or {text, desc, hint, text_regex, res_id, class, within, index}. Inputs wait for the settled tree; pass {return_tree:false} for taps that change no screen, {return_tree:false, settle:\"fast\"} to settle intermediate steps without returning a tree, or {settle:\"fast\"|\"none\"} for faster steps. Return the final state (return read(), or the last click()). A failing step throws an Error with code/outcome/hint/result you may catch (e.g. optional popups). The script stops for good on timeout, pause, an unknown outcome, the input cap, or blocked_app / protected_ui / device_locked / insufficient_scope. Returns {ok, outcome, result, outputs, logs, calls, mutating_calls, duration_ms, error_code?, error?, failed_call?, screen_summary?}; outcome covers inputs only (not_sent: none was delivered, also after a successful read-only script). With phone:read only, input functions fail with insufficient_scope. The owner's script policy may answer script_policy_blocked with an approval_url for the user; retry with approval_id once they approve.",
         "inputSchema": {
           "properties": {
             "approval_id": {

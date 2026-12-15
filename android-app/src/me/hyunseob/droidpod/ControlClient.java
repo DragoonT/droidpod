@@ -165,6 +165,7 @@ final class ControlClient {
         dropCachedClient(clientId);
         PhoneAccessibilityService.releaseScreenHold();
         PhoneAccessibilityService.hideOverlayNow();
+        PhoneAccessibilityService.clearScreenshotsNow();
         return true;
     }
 
@@ -227,6 +228,7 @@ final class ControlClient {
         });
         PhoneAccessibilityService.releaseScreenHold();
         PhoneAccessibilityService.hideOverlayNow();
+        PhoneAccessibilityService.clearScreenshotsNow();
         return res.optInt("revoked_clients", 0);
     }
 

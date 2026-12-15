@@ -6,6 +6,7 @@ import static org.robolectric.Shadows.shadowOf;
 import android.graphics.Rect;
 import android.os.SystemClock;
 import android.text.InputType;
+import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
@@ -56,6 +57,7 @@ public class DirectInputTest {
             submits++;
             org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(1));
         }
+        public void sendKey(KeyEvent event) {}
     }
 
     private void bind(String pkg, int type, int options) {

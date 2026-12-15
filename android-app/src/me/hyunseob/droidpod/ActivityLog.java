@@ -109,6 +109,12 @@ final class ActivityLog {
                 return ctx.getString(R.string.activity_tool_type);
             case "phone_scroll":
                 return ctx.getString(R.string.activity_tool_scroll);
+            case "phone_drag":
+                return ctx.getString(R.string.activity_tool_drag);
+            case "phone_pinch":
+                return ctx.getString(R.string.activity_tool_pinch);
+            case "phone_key":
+                return ctx.getString(R.string.activity_tool_key);
             case "phone_global_action":
                 return ctx.getString(R.string.activity_tool_global_action);
             case "phone_open_app":

@@ -30,6 +30,8 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.view.Display;
+import android.view.KeyEvent;
+import android.view.Surface;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
@@ -51,6 +53,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -165,6 +168,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     @Override
     public void onDestroy() {
         currentEditor = null;
+        clearScreenshots();
         if (instance == this) instance = null;
         screenHold.cancel();
         super.onDestroy();
@@ -203,6 +207,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
     public static void hideOverlayNow() {
         PhoneAccessibilityService ax = instance;
         if (ax != null) ax.hideOverlay();
+    }
+
+    static void clearScreenshotsNow() {
+        PhoneAccessibilityService ax = instance;
+        if (ax != null) ax.clearScreenshots();
     }
 
     /**
@@ -255,6 +264,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     private void recheckScreen() throws BridgeException {
         if (Prefs.isPaused(this)) {
+            clearScreenshots();
             throw BridgeException.guarded("paused", "DroidPod is paused on the phone.");
         }
         guardScreen(true);
@@ -562,6 +572,22 @@ public class PhoneAccessibilityService extends AccessibilityService {
         return km != null && km.isKeyguardLocked();
     }
 
+    private int displayRotation() {
+        try {
+            DisplayManager dmgr = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+            Display d = dmgr == null ? null : dmgr.getDisplay(Display.DEFAULT_DISPLAY);
+            if (d != null) return d.getRotation();
+        } catch (Exception ignored) {
+        }
+        return Surface.ROTATION_0;
+    }
+
+    private Screenshot.ScreenContext screenContext() {
+        int[] size = screenSize();
+        Snapshot snap = snapshot();
+        return new Screenshot.ScreenContext(size[0], size[1], displayRotation(), snap.fgPkg, snap.windowId);
+    }
+
     private int[] screenSize() {
         DisplayMetrics dm = new DisplayMetrics();
         try {
@@ -801,10 +827,16 @@ public class PhoneAccessibilityService extends AccessibilityService {
         hiddenTexts = on ? NotificationBridgeService.protectedTexts() : Collections.<String>emptySet();
         if (!on) return null;
         String fg = foregroundPackage(ws);
-        if (SensitiveApps.isSensitive(fg)) return fg;
+        if (SensitiveApps.isSensitive(fg)) {
+            clearScreenshots();
+            return fg;
+        }
         for (AccessibilityWindowInfo w : ws) {
             String pkg = windowPackage(w);
-            if (SensitiveApps.isSensitive(pkg)) return pkg;
+            if (SensitiveApps.isSensitive(pkg)) {
+                clearScreenshots();
+                return pkg;
+            }
         }
         return null;
     }
@@ -1871,6 +1903,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
         GestureDescription gd = new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(path, 0, durationMs))
                 .build();
+        return runGesture(gd, durationMs);
+    }
+
+    private Gesture runGesture(GestureDescription gd, long totalDurationMs) {
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<Gesture> result = new AtomicReference<>(Gesture.TIMEOUT);
         boolean dispatched = dispatchGesture(gd, new GestureResultCallback() {
@@ -1888,7 +1924,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }, null);
         if (!dispatched) return Gesture.REJECTED;
         try {
-            latch.await(durationMs + 2000, TimeUnit.MILLISECONDS);
+            latch.await(totalDurationMs + 2000, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
         }
@@ -1911,14 +1947,31 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
     }
 
-    /** How long a dispatched tap and long press keep the finger down. */
+    /** How long a dispatched tap, double tap, and long press keep the finger down. */
     private static final long TAP_MS = 80;
     private static final long LONG_PRESS_MS = 700;
+    private static final long DOUBLE_TAP_STROKE_MS = 60;
+    // Android ViewConfiguration.DOUBLE_TAP_MIN_TIME is 40ms and DOUBLE_TAP_TIMEOUT is 300ms.
+    private static final long DOUBLE_TAP_GAP_MS = 80;
+    private static final long DOUBLE_TAP_TOTAL_MS = DOUBLE_TAP_STROKE_MS * 2 + DOUBLE_TAP_GAP_MS;
 
     private Gesture tap(int x, int y, boolean longPress) {
         Path p = new Path();
         p.moveTo(x, y);
         return runGesture(p, longPress ? LONG_PRESS_MS : TAP_MS);
+    }
+
+    private Gesture doubleTap(int x, int y) {
+        Path p1 = new Path();
+        p1.moveTo(x, y);
+        Path p2 = new Path();
+        p2.moveTo(x, y);
+        GestureDescription gd = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(p1, 0, DOUBLE_TAP_STROKE_MS))
+                .addStroke(new GestureDescription.StrokeDescription(
+                        p2, DOUBLE_TAP_STROKE_MS + DOUBLE_TAP_GAP_MS, DOUBLE_TAP_STROKE_MS))
+                .build();
+        return runGesture(gd, DOUBLE_TAP_TOTAL_MS);
     }
 
     private Gesture swipe(int x1, int y1, int x2, int y2, long durationMs) {
@@ -1928,9 +1981,154 @@ public class PhoneAccessibilityService extends AccessibilityService {
         return runGesture(p, durationMs);
     }
 
+    /**
+     * Press-hold-drag: when holdMs > 0, uses StrokeDescription(willContinue=true)
+     * followed immediately in onCompleted by continueStroke() so the finger stays
+     * down continuously from the long-press into the move. If the second stroke is
+     * refused after the hold already landed, reports CANCELLED (outcome=unknown),
+     * never REJECTED (outcome=not_sent).
+     */
+    private void dragGesture(int x1, int y1, int x2, int y2, int toWinId, long holdMs, long durationMs)
+            throws BridgeException {
+        Path movePath = new Path();
+        movePath.moveTo(x1, y1);
+        movePath.lineTo(x2, y2);
+        if (holdMs <= 0) {
+            cursorDrag(x1, y1, x2, y2, durationMs);
+            requireCompleted(runGesture(movePath, durationMs));
+            return;
+        }
+        Path holdPath = new Path();
+        holdPath.moveTo(x1, y1);
+        GestureDescription.StrokeDescription holdStroke =
+                new GestureDescription.StrokeDescription(holdPath, 0, holdMs, true);
+        GestureDescription holdGd = new GestureDescription.Builder()
+                .addStroke(holdStroke)
+                .build();
+
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicBoolean expired = new AtomicBoolean(false);
+        AtomicReference<Gesture> result = new AtomicReference<>(Gesture.TIMEOUT);
+        AtomicReference<BridgeException> abortError = new AtomicReference<>();
+        cursorPress(x1, y1, holdMs);
+        boolean dispatched = dispatchGesture(holdGd, new GestureResultCallback() {
+            @Override
+            public void onCompleted(GestureDescription gestureDescription) {
+                if (expired.get()) return;
+                String stop = stepStop();
+                if (stop != null) {
+                    BridgeException ex = BridgeException.unknown(stop,
+                            "The drag stopped before moving because the phone state changed (" + stop
+                                    + "); the initial press already landed.");
+                    if (!GUARD_STOPS.contains(stop)) ex.withScreen();
+                    abortError.set(ex);
+                    result.set(Gesture.CANCELLED);
+                    latch.countDown();
+                    return;
+                }
+                try {
+                    rejectIfCovered(x2, y2, toWinId, false);
+                } catch (BridgeException covered) {
+                    abortError.set(BridgeException.unknown(covered.code,
+                            "The drag stopped before moving because the destination became covered; "
+                                    + "the initial press already landed.").withScreen());
+                    result.set(Gesture.CANCELLED);
+                    latch.countDown();
+                    return;
+                }
+                GestureDescription.StrokeDescription moveStroke =
+                        holdStroke.continueStroke(movePath, 0, durationMs, false);
+                GestureDescription moveGd = new GestureDescription.Builder()
+                        .addStroke(moveStroke)
+                        .build();
+                cursorDrag(x1, y1, x2, y2, durationMs);
+                boolean moved = dispatchGesture(moveGd, new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gd2) {
+                        result.set(Gesture.COMPLETED);
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription gd2) {
+                        result.set(Gesture.CANCELLED);
+                        latch.countDown();
+                    }
+                }, null);
+                if (!moved) {
+                    // The hold already touched the screen; never report not_sent.
+                    result.set(Gesture.CANCELLED);
+                    latch.countDown();
+                }
+            }
+
+            @Override
+            public void onCancelled(GestureDescription gestureDescription) {
+                result.set(Gesture.CANCELLED);
+                latch.countDown();
+            }
+        }, null);
+        if (!dispatched) {
+            requireCompleted(Gesture.REJECTED);
+            return;
+        }
+        try {
+            if (!latch.await(holdMs + durationMs + 3000, TimeUnit.MILLISECONDS)) {
+                expired.set(true);
+            }
+        } catch (InterruptedException ignored) {
+            expired.set(true);
+            Thread.currentThread().interrupt();
+        }
+        if (abortError.get() != null) throw abortError.get();
+        requireCompleted(result.get());
+    }
+
+    private Gesture pinchGesture(int f1x1, int f1y1, int f1x2, int f1y2,
+            int f2x1, int f2y1, int f2x2, int f2y2, long durationMs) {
+        Path p1 = new Path();
+        p1.moveTo(f1x1, f1y1);
+        p1.lineTo(f1x2, f1y2);
+        Path p2 = new Path();
+        p2.moveTo(f2x1, f2y1);
+        p2.lineTo(f2x2, f2y2);
+        GestureDescription gd = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(p1, 0, durationMs))
+                .addStroke(new GestureDescription.StrokeDescription(p2, 0, durationMs))
+                .build();
+        return runGesture(gd, durationMs);
+    }
+
     // ---------------------------------------------------------------- screenshot
 
-    private volatile Screenshot lastScreenshot;
+    private static final int MAX_SCREENSHOT_CALLERS = 16;
+    private final Map<String, Screenshot> lastScreenshots =
+            new LinkedHashMap<String, Screenshot>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Screenshot> eldest) {
+                    return size() > MAX_SCREENSHOT_CALLERS;
+                }
+            };
+
+    private Screenshot lastScreenshotFor(JSONObject p) {
+        String caller = p.optString(RpcDispatcher.PARAM_CALLER_ID, "");
+        synchronized (lastScreenshots) {
+            return lastScreenshots.get(caller);
+        }
+    }
+
+    private void recordScreenshot(JSONObject p, Screenshot shot) {
+        String caller = p.optString(RpcDispatcher.PARAM_CALLER_ID, "");
+        synchronized (lastScreenshots) {
+            lastScreenshots.put(caller, shot);
+        }
+    }
+
+    private void clearScreenshots() {
+        synchronized (lastScreenshots) {
+            lastScreenshots.clear();
+        }
+    }
 
     /** One screenshot is encoded at a time, off the main thread. */
     private static final Executor SHOT_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
@@ -1939,12 +2137,29 @@ public class PhoneAccessibilityService extends AccessibilityService {
         return t;
     });
 
+    /** Package-private so Robolectric tests can supply a software bitmap when HardwareBuffer is absent. */
+    Bitmap screenshotBitmap(ScreenshotResult screenshot, Screenshot shot) throws BridgeException {
+        HardwareBuffer hb = screenshot.getHardwareBuffer();
+        Bitmap hw = null;
+        try {
+            hw = Bitmap.wrapHardwareBuffer(hb, screenshot.getColorSpace());
+            if (hw == null) throw new IllegalStateException("Cannot wrap screenshot");
+            shot.checkSize(hw.getWidth(), hw.getHeight());
+            Bitmap soft = hw.copy(Bitmap.Config.ARGB_8888, shot.drawOnSource());
+            if (soft == null) throw new IllegalStateException("Cannot copy screenshot");
+            return soft;
+        } finally {
+            if (hw != null) hw.recycle();
+            if (hb != null) hb.close();
+        }
+    }
+
     public JSONObject takeScreenshotBase64(JSONObject p) throws Exception {
         if (Build.VERSION.SDK_INT < 30) {
             throw BridgeException.failed("unsupported", "takeScreenshot requires Android 11+ (API 30)");
         }
-        int[] size = screenSize();
-        Screenshot shot = Screenshot.create(size[0], size[1], p, lastScreenshot);
+        Screenshot.ScreenContext ctx = screenContext();
+        Screenshot shot = Screenshot.create(ctx, p, lastScreenshotFor(p));
         int quality = p.optInt("quality", 75);
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<JSONObject> outRef = new AtomicReference<>();
@@ -1959,25 +2174,16 @@ public class PhoneAccessibilityService extends AccessibilityService {
             takeScreenshot(Display.DEFAULT_DISPLAY, SHOT_EXECUTOR, new TakeScreenshotCallback() {
                 @Override
                 public void onSuccess(ScreenshotResult screenshot) {
-                    HardwareBuffer hb = screenshot.getHardwareBuffer();
-                    Bitmap hw = null, soft = null;
+                    Bitmap soft = null;
                     try {
-                        hw = Bitmap.wrapHardwareBuffer(hb, screenshot.getColorSpace());
-                        if (hw == null) throw new IllegalStateException("Cannot wrap screenshot");
-                        shot.checkSize(hw.getWidth(), hw.getHeight());
-                        soft = hw.copy(Bitmap.Config.ARGB_8888, shot.drawOnSource());
-                        if (soft == null) throw new IllegalStateException("Cannot copy screenshot");
-                        hw.recycle();
-                        hw = null;
+                        soft = screenshotBitmap(screenshot, shot);
                         outRef.set(shot.encode(soft, quality));
                     } catch (BridgeException e) {
                         errRef.set(e);
                     } catch (Exception e) {
                         errRef.set(BridgeException.failed("screenshot_failed", "Could not encode the screenshot."));
                     } finally {
-                        if (hw != null) hw.recycle();
                         if (soft != null) soft.recycle();
-                        hb.close();
                         latch.countDown();
                     }
                 }
@@ -2001,7 +2207,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
         // A callback that arrives after the timeout must not replace the last delivered geometry.
         recheckScreen();
         guardPixels();
-        lastScreenshot = shot;
+        shot.checkContext(screenContext());
+        recordScreenshot(p, shot);
         return outRef.get();
     }
 
@@ -2010,6 +2217,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
     public JSONObject click(JSONObject p) throws Exception {
         SettleMode settleMode = parseSettle(p, true);
         boolean longClick = p.optBoolean("long_click", false);
+        boolean doubleClick = p.optBoolean("double_click", false);
+        if (longClick && doubleClick) {
+            throw BridgeException.notSent("invalid_args", "Cannot combine long_click and double_click.");
+        }
         Integer nodeId = optInt(p, "node_id");
         Selector sel = nodeId == null ? selectorFrom(p) : null;
         Integer x = optInt(p, "x");
@@ -2030,23 +2241,29 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if (!byNode) {
             int tx = x;
             int ty = y;
-            int[] size = screenSize();
-            Screenshot shot = Screenshot.forCoordinates(lastScreenshot, p, p, size[0], size[1]);
+            Screenshot.ScreenContext ctx = screenContext();
+            Screenshot shot = Screenshot.forCoordinates(lastScreenshotFor(p), p, p, ctx);
             if (shot != null) {
                 int[] mapped = shot.map(x, y);
                 tx = mapped[0];
                 ty = mapped[1];
             }
-            if (tx < 0 || ty < 0 || tx >= size[0] || ty >= size[1]) {
+            if (tx < 0 || ty < 0 || tx >= ctx.width || ty >= ctx.height) {
                 throw BridgeException.notSent("out_of_bounds",
-                        "(" + tx + "," + ty + ") is outside the " + size[0] + "x" + size[1] + " screen.");
+                        "(" + tx + "," + ty + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
             }
             aimCursor(tx, ty, waitCursor(settleMode));
             rejectIfCovered(tx, ty, -1, true);
-            cursorPress(tx, ty, longClick ? LONG_PRESS_MS : TAP_MS);
-            requireCompleted(tap(tx, ty, longClick));
+            if (doubleClick) {
+                cursorPress(tx, ty, DOUBLE_TAP_TOTAL_MS);
+                requireCompleted(doubleTap(tx, ty));
+                out.put("method", "gesture_double_tap_xy");
+            } else {
+                cursorPress(tx, ty, longClick ? LONG_PRESS_MS : TAP_MS);
+                requireCompleted(tap(tx, ty, longClick));
+                out.put("method", "gesture_xy");
+            }
             out.put("outcome", BridgeException.SENT);
-            out.put("method", "gesture_xy");
             out.put("x", tx);
             out.put("y", ty);
             finishAction(out, before, now(), p);
@@ -2058,6 +2275,27 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 : resolveSelector(sel, longClick, false, p);
         if (!target.isEnabled()) {
             throw BridgeException.notSent("node_disabled", "The target is disabled.").withScreen();
+        }
+
+        if (doubleClick) {
+            Rect r = new Rect();
+            target.getBoundsInScreen(r);
+            int[] size = screenSize();
+            if (!r.intersect(0, 0, size[0], size[1]) || r.width() < 4 || r.height() < 4) {
+                throw BridgeException.notSent("not_visible", "The target is off screen.").withScreen();
+            }
+            int cx = r.centerX();
+            int cy = r.centerY();
+            aimCursor(cx, cy, waitCursor(settleMode));
+            rejectIfCovered(cx, cy, target.getWindowId(), false);
+            cursorPress(cx, cy, DOUBLE_TAP_TOTAL_MS);
+            requireCompleted(doubleTap(cx, cy));
+            out.put("outcome", BridgeException.SENT);
+            out.put("method", "gesture_double_tap");
+            out.put("x", cx);
+            out.put("y", cy);
+            finishAction(out, before, now(), p);
+            return out;
         }
 
         // Promote to a clickable ancestor only when the target itself is not
@@ -3669,8 +3907,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
         int duration = Math.max(50, Math.min(p.optInt("duration_ms", 300), 3000));
         guardInput(true);
-        int[] size = screenSize();
-        Screenshot shot = Screenshot.forCoordinates(lastScreenshot, p, p, size[0], size[1]);
+        Screenshot.ScreenContext ctx = screenContext();
+        Screenshot shot = Screenshot.forCoordinates(lastScreenshotFor(p), p, p, ctx);
         if (shot != null) {
             int[] start = shot.map(x1, y1);
             int[] end = shot.map(x2, y2);
@@ -3680,9 +3918,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
             y2 = end[1];
         }
         for (int[] pt : new int[][] {{x1, y1}, {x2, y2}}) {
-            if (pt[0] < 0 || pt[1] < 0 || pt[0] >= size[0] || pt[1] >= size[1]) {
+            if (pt[0] < 0 || pt[1] < 0 || pt[0] >= ctx.width || pt[1] >= ctx.height) {
                 throw BridgeException.notSent("out_of_bounds", "(" + pt[0] + "," + pt[1]
-                        + ") is outside the " + size[0] + "x" + size[1] + " screen.");
+                        + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
             }
         }
         aimCursor(x1, y1, waitCursor(settleMode));
@@ -3696,6 +3934,447 @@ public class PhoneAccessibilityService extends AccessibilityService {
         out.put("method", "gesture_swipe_xy");
         out.put("duration_ms", duration);
         finishAction(out, before, now(), p);
+        return out;
+    }
+
+    // ---------------------------------------------------------------- drag & pinch
+
+    private static int optBoundedInt(JSONObject p, String key, int def, int min, int max) throws BridgeException {
+        if (!p.has(key) || p.isNull(key)) return def;
+        Object v = p.opt(key);
+        if (v instanceof Number) {
+            double n = ((Number) v).doubleValue();
+            if (n >= min && n <= max && n == (int) n) return (int) n;
+        }
+        throw BridgeException.notSent("invalid_args",
+                key + " must be an integer from " + min + " to " + max + ".");
+    }
+
+    private Selector dragSelector(JSONObject p, String key) throws BridgeException {
+        if (!p.has(key) || p.isNull(key)) return null;
+        Object v = p.opt(key);
+        if (v instanceof JSONObject) {
+            Selector s = selectorFrom((JSONObject) v);
+            if (s == null) {
+                throw BridgeException.notSent("invalid_args",
+                        key + " needs a key: text, desc, hint, text_regex, res_id or class.");
+            }
+            return s;
+        }
+        if (v instanceof String && !Selector.blank((String) v)) {
+            try {
+                return selectorFrom(new JSONObject().put("text", v));
+            } catch (BridgeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw BridgeException.notSent("invalid_args", key + " is invalid.");
+            }
+        }
+        throw BridgeException.notSent("invalid_args",
+                key + " must be a selector object or non-blank text.");
+    }
+
+    public JSONObject drag(JSONObject p) throws Exception {
+        SettleMode settleMode = parseSettle(p, true);
+        Integer fromNodeId = optInt(p, "from_node_id");
+        Selector fromSel = dragSelector(p, "from");
+        Integer x1 = optInt(p, "x1"), y1 = optInt(p, "y1");
+        boolean fromByNode = fromNodeId != null || fromSel != null;
+        if ((fromNodeId != null && fromSel != null) || (fromByNode && (x1 != null || y1 != null))) {
+            throw BridgeException.notSent("invalid_args",
+                    "Specify drag start using one of from_node_id, from, or x1/y1.");
+        }
+        if (!fromByNode && (x1 == null || y1 == null)) {
+            throw BridgeException.notSent("invalid_args",
+                    "Provide a drag start: from_node_id, from selector, or x1 and y1.");
+        }
+
+        Integer toNodeId = optInt(p, "to_node_id");
+        Selector toSel = dragSelector(p, "to");
+        Integer x2 = optInt(p, "x2"), y2 = optInt(p, "y2");
+        boolean toByNode = toNodeId != null || toSel != null;
+        if ((toNodeId != null && toSel != null) || (toByNode && (x2 != null || y2 != null))) {
+            throw BridgeException.notSent("invalid_args",
+                    "Specify drag end using one of to_node_id, to, or x2/y2.");
+        }
+        if (!toByNode && (x2 == null || y2 == null)) {
+            throw BridgeException.notSent("invalid_args",
+                    "Provide a drag end: to_node_id, to selector, or x2 and y2.");
+        }
+
+        boolean usesCoords = !fromByNode || !toByNode;
+        if (!usesCoords && (!p.isNull("coord_space") || !p.isNull("screenshot_id"))) {
+            throw BridgeException.notSent("invalid_args",
+                    "Use coord_space and screenshot_id only with x1/y1 or x2/y2.");
+        }
+        int holdMs = optBoundedInt(p, "hold_ms", 500, 0, 3000);
+        int durationMs = optBoundedInt(p, "duration_ms", 500, 50, 5000);
+        guardInput(false);
+
+        Screenshot.ScreenContext ctx = screenContext();
+        Screenshot shot = usesCoords ? Screenshot.forCoordinates(lastScreenshotFor(p), p, p, ctx) : null;
+
+        int sx, sy, fromWinId = -1;
+        if (fromByNode) {
+            AccessibilityNodeInfo fromNode = fromNodeId != null
+                    ? resolveNode(fromNodeId)
+                    : resolveSelector(fromSel, false, false, p);
+            if (!fromNode.isEnabled()) {
+                throw BridgeException.notSent("node_disabled", "The drag start target is disabled.").withScreen();
+            }
+            Rect r = visibleBounds(fromNode);
+            if (r == null) {
+                throw BridgeException.notSent("not_visible", "The drag start target is off screen.").withScreen();
+            }
+            sx = r.centerX();
+            sy = r.centerY();
+            fromWinId = fromNode.getWindowId();
+        } else {
+            if (shot != null) {
+                int[] mapped = shot.map(x1, y1);
+                sx = mapped[0];
+                sy = mapped[1];
+            } else {
+                sx = x1;
+                sy = y1;
+            }
+            if (sx < 0 || sy < 0 || sx >= ctx.width || sy >= ctx.height) {
+                throw BridgeException.notSent("out_of_bounds",
+                        "(" + sx + "," + sy + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
+            }
+        }
+
+        int ex, ey, toWinId = -1;
+        if (toByNode) {
+            AccessibilityNodeInfo toNode = toNodeId != null
+                    ? resolveNode(toNodeId)
+                    : resolveSelector(toSel, false, false, p);
+            Rect r = visibleBounds(toNode);
+            if (r == null) {
+                throw BridgeException.notSent("not_visible", "The drag end target is off screen.").withScreen();
+            }
+            ex = r.centerX();
+            ey = r.centerY();
+            toWinId = toNode.getWindowId();
+        } else {
+            if (shot != null) {
+                int[] mapped = shot.map(x2, y2);
+                ex = mapped[0];
+                ey = mapped[1];
+            } else {
+                ex = x2;
+                ey = y2;
+            }
+            if (ex < 0 || ey < 0 || ex >= ctx.width || ey >= ctx.height) {
+                throw BridgeException.notSent("out_of_bounds",
+                        "(" + ex + "," + ey + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
+            }
+        }
+
+        if (sx == ex && sy == ey) {
+            throw BridgeException.notSent("invalid_args",
+                    "Start and end points must differ; use phone_click with long_click:true to press in place.");
+        }
+
+        aimCursor(sx, sy, waitCursor(settleMode));
+        rejectIfCovered(sx, sy, fromWinId, false);
+        rejectIfCovered(ex, ey, toWinId, false);
+        Snapshot before = snapshot();
+        dragGesture(sx, sy, ex, ey, toWinId, holdMs, durationMs);
+
+        JSONObject out = new JSONObject();
+        out.put("outcome", BridgeException.SENT);
+        out.put("method", holdMs > 0 ? "gesture_long_drag" : "gesture_drag");
+        out.put("x1", sx);
+        out.put("y1", sy);
+        out.put("x2", ex);
+        out.put("y2", ey);
+        out.put("hold_ms", holdMs);
+        out.put("duration_ms", durationMs);
+        finishAction(out, before, now(), p);
+        return out;
+    }
+
+    public JSONObject pinch(JSONObject p) throws Exception {
+        SettleMode settleMode = parseSettle(p, true);
+        Object scaleObj = p.opt("scale");
+        double scale = scaleObj instanceof Number ? ((Number) scaleObj).doubleValue() : Double.NaN;
+        if (Double.isNaN(scale) || Double.isInfinite(scale) || scale < 0.1 || scale > 10.0
+                || scale == 1.0) {
+            throw BridgeException.notSent("invalid_args",
+                    "scale must be a number from 0.1 to 10.0 and not equal to 1.0 (>1 zooms in, <1 zooms out).");
+        }
+        int durationMs = optBoundedInt(p, "duration_ms", 400, 100, 2000);
+        Integer nodeId = optInt(p, "node_id");
+        Integer centerX = optInt(p, "center_x");
+        Integer centerY = optInt(p, "center_y");
+        boolean hasCenter = centerX != null || centerY != null;
+        if (nodeId != null && hasCenter) {
+            throw BridgeException.notSent("invalid_args", "Use either node_id or center_x/center_y, not both.");
+        }
+        if (hasCenter && (centerX == null || centerY == null)) {
+            throw BridgeException.notSent("invalid_args", "Provide both center_x and center_y.");
+        }
+        if (!hasCenter && (!p.isNull("coord_space") || !p.isNull("screenshot_id"))) {
+            throw BridgeException.notSent("invalid_args",
+                    "Use coord_space and screenshot_id only with center_x and center_y.");
+        }
+        guardInput(false);
+
+        Screenshot.ScreenContext ctx = screenContext();
+        Rect usable = new Rect(0, 0, ctx.width, ctx.height);
+        Rect ime = imeBounds(windowsSafe());
+        if (ime != null && Rect.intersects(usable, ime)) {
+            if (ime.top > usable.top) usable.bottom = Math.min(usable.bottom, ime.top);
+            else usable.setEmpty();
+        }
+
+        int cx, cy, winId = -1;
+        if (nodeId != null) {
+            AccessibilityNodeInfo node = resolveNode(nodeId);
+            Rect r = visibleBounds(node);
+            if (r == null || !r.intersect(usable) || r.width() < 40 || r.height() < 40) {
+                throw BridgeException.notSent("no_pinch_area",
+                        "Not enough visible space inside node_id " + nodeId + " to pinch.").withScreen();
+            }
+            usable.set(r);
+            cx = usable.centerX();
+            cy = usable.centerY();
+            winId = node.getWindowId();
+        } else if (hasCenter) {
+            Screenshot shot = Screenshot.forCoordinates(lastScreenshotFor(p), p, p, ctx);
+            if (shot != null) {
+                int[] mapped = shot.map(centerX, centerY);
+                cx = mapped[0];
+                cy = mapped[1];
+            } else {
+                cx = centerX;
+                cy = centerY;
+            }
+            if (cx < 0 || cy < 0 || cx >= ctx.width || cy >= ctx.height) {
+                throw BridgeException.notSent("out_of_bounds",
+                        "(" + cx + "," + cy + ") is outside the " + ctx.width + "x" + ctx.height + " screen.");
+            }
+        } else {
+            if (usable.width() < 80 || usable.height() < 80) {
+                throw BridgeException.notSent("no_pinch_area",
+                        "There is no room to pinch outside the keyboard.").withScreen();
+            }
+            cx = usable.centerX();
+            cy = usable.centerY();
+        }
+
+        int minDim = Math.min(usable.width(), usable.height());
+        int margin = Math.min(24, minDim / 10);
+        int maxHalfX = Math.min(cx - (usable.left + margin), (usable.right - margin) - cx);
+        int maxHalfY = Math.min(cy - (usable.top + margin), (usable.bottom - margin) - cy);
+        int maxAxis = Math.min(Math.min(maxHalfX, maxHalfY), minDim * 42 / 100);
+        int minAxis = Math.max(16, minDim * 5 / 100);
+        if (maxAxis < minAxis + 12) {
+            throw BridgeException.notSent("no_pinch_area",
+                    "Not enough unobstructed space around (" + cx + "," + cy + ") to pinch.").withScreen();
+        }
+
+        int anchor = Math.min(maxAxis, Math.max(minAxis, minDim * 14 / 100));
+        int startAxis, endAxis;
+        if (scale > 1.0) {
+            startAxis = Math.max(minAxis, Math.min(anchor, (int) Math.round(maxAxis / scale)));
+            endAxis = Math.min(maxAxis, Math.max(startAxis + 12, (int) Math.round(startAxis * scale)));
+        } else {
+            double inv = 1.0 / scale;
+            endAxis = Math.max(minAxis, Math.min(anchor, (int) Math.round(maxAxis / inv)));
+            startAxis = Math.min(maxAxis, Math.max(endAxis + 12, (int) Math.round(endAxis * inv)));
+        }
+
+        int f1x1 = cx - startAxis, f1y1 = cy - startAxis;
+        int f1x2 = cx - endAxis, f1y2 = cy - endAxis;
+        int f2x1 = cx + startAxis, f2y1 = cy + startAxis;
+        int f2x2 = cx + endAxis, f2y2 = cy + endAxis;
+
+        aimCursor(cx, cy, waitCursor(settleMode));
+        for (int[] pt : new int[][] {{f1x1, f1y1}, {f1x2, f1y2}, {f2x1, f2y1}, {f2x2, f2y2}}) {
+            rejectIfCovered(pt[0], pt[1], winId, false);
+        }
+        Snapshot before = snapshot();
+        cursorPress(cx, cy, durationMs);
+        requireCompleted(pinchGesture(f1x1, f1y1, f1x2, f1y2, f2x1, f2y1, f2x2, f2y2, durationMs));
+
+        JSONObject out = new JSONObject();
+        out.put("outcome", BridgeException.SENT);
+        out.put("method", "gesture_pinch");
+        out.put("direction", scale > 1.0 ? "zoom_in" : "zoom_out");
+        out.put("scale", scale);
+        out.put("center_x", cx);
+        out.put("center_y", cy);
+        out.put("duration_ms", durationMs);
+        finishAction(out, before, now(), p);
+        return out;
+    }
+
+    // ---------------------------------------------------------------- special keys
+
+    private static int editorKeyCode(String key) {
+        switch (key) {
+            case "enter": return KeyEvent.KEYCODE_ENTER;
+            case "backspace": return KeyEvent.KEYCODE_DEL;
+            case "delete": return KeyEvent.KEYCODE_FORWARD_DEL;
+            case "tab": return KeyEvent.KEYCODE_TAB;
+            case "escape": return KeyEvent.KEYCODE_ESCAPE;
+            case "move_home": return KeyEvent.KEYCODE_MOVE_HOME;
+            case "move_end": return KeyEvent.KEYCODE_MOVE_END;
+            case "page_up": return KeyEvent.KEYCODE_PAGE_UP;
+            case "page_down": return KeyEvent.KEYCODE_PAGE_DOWN;
+            case "dpad_up": return KeyEvent.KEYCODE_DPAD_UP;
+            case "dpad_down": return KeyEvent.KEYCODE_DPAD_DOWN;
+            case "dpad_left": return KeyEvent.KEYCODE_DPAD_LEFT;
+            case "dpad_right": return KeyEvent.KEYCODE_DPAD_RIGHT;
+            default: return 0;
+        }
+    }
+
+    private static int globalDpadAction(String key) {
+        if (Build.VERSION.SDK_INT < 33) return 0;
+        switch (key) {
+            case "dpad_up": return GLOBAL_ACTION_DPAD_UP;
+            case "dpad_down": return GLOBAL_ACTION_DPAD_DOWN;
+            case "dpad_left": return GLOBAL_ACTION_DPAD_LEFT;
+            case "dpad_right": return GLOBAL_ACTION_DPAD_RIGHT;
+            case "dpad_center": return GLOBAL_ACTION_DPAD_CENTER;
+            default: return 0;
+        }
+    }
+
+    public JSONObject pressKey(JSONObject p, long deadline) throws Exception {
+        parseSettle(p, true);
+        String key = p.optString("key", "").trim().toLowerCase(Locale.ROOT);
+        boolean selectAll = "select_all".equals(key);
+        int keyCode = editorKeyCode(key);
+        int dpadAction = globalDpadAction(key);
+        boolean isDpad = "dpad_up".equals(key) || "dpad_down".equals(key)
+                || "dpad_left".equals(key) || "dpad_right".equals(key) || "dpad_center".equals(key);
+        if (!selectAll && keyCode == 0 && !isDpad) {
+            throw BridgeException.notSent("invalid_args", "Unsupported key: " + key);
+        }
+        int repeat = optBoundedInt(p, "repeat", 1, 1, 20);
+        if (selectAll && repeat != 1) {
+            throw BridgeException.notSent("invalid_args", "select_all cannot be repeated.");
+        }
+        guardInput(false);
+        if (Build.VERSION.SDK_INT < 33) {
+            throw BridgeException.notSent("unsupported", "phone_key requires Android 13+ (API 33).");
+        }
+
+        // Check whether a verified, non-password text editor is active.
+        AccessibilityNodeInfo focused = focusedInput();
+        ImeEditor editor = currentEditor;
+        int editorWindowId = -1;
+        boolean verifiedEditor = false;
+        if (focused != null) {
+            if (isPasswordNode(focused)) {
+                throw BridgeException.notSent("ime_password", "Cannot send keys to a password field.");
+            }
+            if (isProtectedNode(focused)) throw BridgeException.blockedApp(str(focused.getPackageName()));
+            if (BridgeService.PACKAGE.equals(str(focused.getPackageName()))) {
+                throw BridgeException.guarded("protected_ui", "DroidPod cannot be operated remotely.");
+            }
+            if (editor != null) {
+                if (editor.password) {
+                    throw BridgeException.notSent("ime_password", "Cannot send keys to a password field.");
+                }
+                if (editor.pkg != null && editor.pkg.equals(str(focused.getPackageName()))
+                        && editorWindow(editor, focused.getWindowId(), false)) {
+                    verifiedEditor = true;
+                    editorWindowId = focused.getWindowId();
+                }
+            }
+        } else {
+            AccessibilityNodeInfo root = getActiveRoot();
+            boolean[] passwordVisible = {false};
+            boolean complete = walk(root, n -> {
+                if (isPasswordNode(n)) passwordVisible[0] = true;
+                return true;
+            }, deadline);
+            if (editor != null && editor.password) {
+                throw BridgeException.notSent("ime_password", "Cannot send keys to a password field.");
+            } else if (complete && !passwordVisible[0] && editor != null && root != null
+                    && editorWindow(editor, root.getWindowId(), true)
+                    && editor.pkg.equals(str(root.getPackageName()))) {
+                verifiedEditor = true;
+                editorWindowId = root.getWindowId();
+            }
+        }
+
+        Snapshot before = snapshot();
+        long at = now();
+        int sent = 0;
+        String stoppedBy = null;
+        String stoppedMsg = null;
+        String method;
+
+        if ("dpad_center".equals(key) || (isDpad && !verifiedEditor)) {
+            method = "global_dpad";
+            for (int i = 0; i < repeat; i++) {
+                if (i > 0) {
+                    String stop = stepStop();
+                    if (stop != null) {
+                        stoppedBy = stop;
+                        break;
+                    }
+                    if (now() >= deadline) {
+                        stoppedBy = "budget";
+                        break;
+                    }
+                }
+                at = now();
+                if (!performGlobalAction(dpadAction)) {
+                    if (sent == 0) {
+                        throw BridgeException.notSent("global_action_failed",
+                                "The system refused the " + key + " action.");
+                    }
+                    stoppedBy = "global_action_failed";
+                    stoppedMsg = "The system refused the " + key + " action.";
+                    break;
+                }
+                sent++;
+                if (i + 1 < repeat) sleep(30);
+            }
+        } else {
+            if (!verifiedEditor) {
+                throw BridgeException.notSent("no_focused_field",
+                                "No active text editor is ready for key input.")
+                        .put("hint", "Focus a non-password text field and wait for the keyboard before sending editor keys.")
+                        .withScreen();
+            }
+            method = selectAll ? "ime_context_action" : "ime_key";
+            for (int i = 0; i < repeat; i++) {
+                try {
+                    checkEditor(editor, editorWindowId, focused, deadline, false);
+                } catch (BridgeException ex) {
+                    if (sent == 0) throw ex;
+                    stoppedBy = ex.code;
+                    stoppedMsg = ex.getMessage();
+                    break;
+                }
+                at = now();
+                try {
+                    if (selectAll) editor.selectAllOnly();
+                    else editor.sendKey(keyCode);
+                } catch (BridgeException ex) {
+                    if (sent > 0) ex.put("sent_count", sent);
+                    throw ex;
+                }
+                sent++;
+                if (i + 1 < repeat) sleep(30);
+            }
+        }
+
+        JSONObject out = new JSONObject();
+        out.put("outcome", BridgeException.SENT);
+        out.put("key", key);
+        out.put("method", method);
+        out.put("sent_count", sent);
+        if (stoppedBy != null) putStop(out, stoppedBy, stoppedMsg);
+        finishAction(out, before, at, p);
         return out;
     }
 
@@ -3834,6 +4513,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
         else if ("home".equals(a)) code = GLOBAL_ACTION_HOME;
         else if ("recents".equals(a)) code = GLOBAL_ACTION_RECENTS;
         else if ("notifications".equals(a)) code = GLOBAL_ACTION_NOTIFICATIONS;
+        else if ("quick_settings".equals(a)) code = GLOBAL_ACTION_QUICK_SETTINGS;
+        else if ("dismiss_notifications".equals(a)) {
+            if (Build.VERSION.SDK_INT < 31) {
+                throw BridgeException.notSent("unsupported",
+                        "dismiss_notifications requires Android 12+ (API 31).");
+            }
+            code = GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE;
+        }
         else throw BridgeException.notSent("invalid_args", "Unsupported global action: " + a);
 
         if (!isScreenOn()) throw BridgeException.notSent("screen_off", "The screen is off.");

@@ -206,6 +206,7 @@ public class BridgeService extends Service {
         if (paused) {
             PhoneAccessibilityService.releaseScreenHold();
             PhoneAccessibilityService.hideOverlayNow();
+            PhoneAccessibilityService.clearScreenshotsNow();
         }
         BridgeService svc = instance;
         if (svc != null) svc.postStatus();
@@ -285,6 +286,7 @@ public class BridgeService extends Service {
                 public void onReceive(Context context, Intent intent) {
                     if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
                         PhoneAccessibilityService.releaseScreenHold();
+                        PhoneAccessibilityService.clearScreenshotsNow();
                         return;
                     }
                     refreshPowerAndDataState(context);
@@ -588,6 +590,7 @@ public class BridgeService extends Service {
             bs.funnelReady = false;
         });
         PhoneAccessibilityService.releaseScreenHold();
+        PhoneAccessibilityService.clearScreenshotsNow();
         supervisor.unregisterNetworkCallback();
         if (powerReceiver != null) {
             try {

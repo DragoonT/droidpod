@@ -33,8 +33,13 @@ public class ScreenshotTest {
                     () -> shot.checkSize(2401, 1080)).code);
         }
         Screenshot landscape = Screenshot.create(2401, 1080, new JSONObject(), null);
-        assertEquals(243, landscape.height);
-        assertArrayEquals(new int[] {667, 444}, landscape.map(150, 100));
+        assertEquals(720, landscape.width);
+        assertEquals(324, landscape.height);
+        assertArrayEquals(new int[] {500, 333}, landscape.map(150, 100));
+        Screenshot portraitDefault = Screenshot.create(1080, 2400, new JSONObject().put("grid", true), null);
+        assertEquals(720, portraitDefault.width);
+        assertEquals(1600, portraitDefault.height);
+        assertEquals(80, portraitDefault.step);
     }
 
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -74,7 +79,7 @@ public class ScreenshotTest {
     }
 
     @Test public void zoomMapsNestedRegionsAndLastPixel() throws Exception {
-        Screenshot full = Screenshot.create(1080, 2400, new JSONObject(), null);
+        Screenshot full = Screenshot.create(1080, 2400, new JSONObject().put("max_width", 540), null);
         JSONObject args = new JSONObject().put("grid_step", 10).put("max_width", 600)
                 .put("crop", crop(440, 1100, 100, 100).put("coord_space", "screenshot"));
         Screenshot zoom = Screenshot.create(1080, 2400, args, full);
@@ -163,8 +168,8 @@ public class ScreenshotTest {
                 .put("crop", JSONObject.NULL).put("grid_step", JSONObject.NULL);
         Screenshot plain = Screenshot.create(1080, 2400, options, null);
         assertEquals(0, plain.step);
-        assertEquals(540, plain.width);
-        assertEquals(1200, plain.height);
+        assertEquals(720, plain.width);
+        assertEquals(1600, plain.height);
         assertEquals(20, Screenshot.create(1080, 2400, options.put("grid_step", 20), null).step);
     }
 
@@ -231,9 +236,9 @@ public class ScreenshotTest {
     }
 
     @Test public void zoomCenterTracksLastJpegAndClampsInsideTheSource() throws Exception {
-        Screenshot full = Screenshot.create(1080, 2400, new JSONObject(), null);
+        Screenshot full = Screenshot.create(1080, 2400, new JSONObject().put("max_width", 540), null);
         JSONObject opts = zoom(270, 600, 2).put("coord_space", "screenshot")
-                .put("screenshot_id", full.id).put("grid_step", 25);
+                .put("screenshot_id", full.id).put("grid_step", 25).put("max_width", 540);
         Screenshot middle = Screenshot.create(1080, 2400, opts, full);
         assertEquals(25, middle.step);
         assertArrayEquals(new int[]{270, 600}, middle.map(0, 0));
@@ -250,9 +255,44 @@ public class ScreenshotTest {
         opts.put(RpcDispatcher.PARAM_CALLER_ID, "other");
         assertEquals("no_screenshot", assertThrows(BridgeException.class,
                 () -> Screenshot.create(1080, 2400, opts, middle)).code);
-        Screenshot absolute = Screenshot.create(1080, 2400, zoom(0, 0, 2.5), edge);
+        Screenshot absolute = Screenshot.create(1080, 2400, zoom(0, 0, 2.5).put("max_width", 540), edge);
         assertArrayEquals(new int[]{0, 0}, absolute.map(0, 0));
         assertArrayEquals(new int[]{431, 959}, absolute.map(539, 1199));
+    }
+
+    @Test public void contextChangesInvalidateScreenshotCoordinates() throws Exception {
+        Screenshot.ScreenContext initial = new Screenshot.ScreenContext(1080, 2400, 0, "com.app.one", 10);
+        JSONObject meta = new JSONObject().put(RpcDispatcher.PARAM_CALLER_ID, "c1");
+        Screenshot shot = Screenshot.create(initial, meta, null);
+
+        JSONObject coords = new JSONObject()
+                .put(RpcDispatcher.PARAM_CALLER_ID, "c1")
+                .put("coord_space", "screenshot")
+                .put("screenshot_id", shot.id);
+        // Same context passes.
+        assertSame(shot, Screenshot.forCoordinates(shot, coords, coords, initial));
+        // 180-degree rotation keeps width/height identical but invalidates coordinates.
+        Screenshot.ScreenContext flipped180 = new Screenshot.ScreenContext(1080, 2400, 2, "com.app.one", 10);
+        assertEquals("stale_screenshot", assertThrows(BridgeException.class,
+                () -> Screenshot.forCoordinates(shot, coords, coords, flipped180)).code);
+        // Foreground app switch invalidates coordinates.
+        Screenshot.ScreenContext otherApp = new Screenshot.ScreenContext(1080, 2400, 0, "com.app.two", 10);
+        assertEquals("stale_screenshot", assertThrows(BridgeException.class,
+                () -> Screenshot.forCoordinates(shot, coords, coords, otherApp)).code);
+        // Active window switch (dialog / popup) invalidates coordinates.
+        Screenshot.ScreenContext otherWindow = new Screenshot.ScreenContext(1080, 2400, 0, "com.app.one", 11);
+        assertEquals("stale_screenshot", assertThrows(BridgeException.class,
+                () -> Screenshot.forCoordinates(shot, coords, coords, otherWindow)).code);
+    }
+
+    @Test public void encodeIncludesRotationAndPackage() throws Exception {
+        Bitmap source = Bitmap.createBitmap(320, 480, Bitmap.Config.ARGB_8888);
+        Screenshot.ScreenContext ctx = new Screenshot.ScreenContext(320, 480, 1, "example.canvas", 7);
+        Screenshot shot = Screenshot.create(ctx, new JSONObject(), null);
+        JSONObject out = shot.encode(source, 75);
+        assertEquals(90, out.getInt("rotation"));
+        assertEquals("example.canvas", out.getString("package"));
+        source.recycle();
     }
 
     @Test public void zoomHandlesOnePixelAndRejectsIncompleteOrConflictingArguments() throws Exception {

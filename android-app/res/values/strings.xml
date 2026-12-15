@@ -373,6 +373,9 @@
     <string name="activity_tool_click">Tapped the screen</string>
     <string name="activity_tool_type">Entered text</string>
     <string name="activity_tool_scroll">Scrolled</string>
+    <string name="activity_tool_drag">Dragged on screen</string>
+    <string name="activity_tool_pinch">Pinch-zoomed</string>
+    <string name="activity_tool_key">Pressed a special key</string>
     <string name="activity_tool_global_action">Pressed a system button</string>
     <string name="activity_tool_open_app">Opened an app</string>
     <string name="activity_tool_open_url">Opened a link</string>

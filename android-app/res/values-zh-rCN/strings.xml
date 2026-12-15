@@ -365,6 +365,9 @@
     <string name="activity_tool_click">点击屏幕</string>
     <string name="activity_tool_type">输入文字</string>
     <string name="activity_tool_scroll">滚动屏幕</string>
+    <string name="activity_tool_drag">拖动屏幕</string>
+    <string name="activity_tool_pinch">双指缩放</string>
+    <string name="activity_tool_key">按下特殊按键</string>
     <string name="activity_tool_global_action">按下系统按键</string>
     <string name="activity_tool_open_app">打开应用</string>
     <string name="activity_tool_open_url">打开链接</string>

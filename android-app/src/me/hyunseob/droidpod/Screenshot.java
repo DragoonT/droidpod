@@ -12,22 +12,46 @@ import org.json.JSONObject;
 
 /** One delivered JPEG. Store only its mapping to the display, never its pixels. */
 final class Screenshot {
+    static final int DEFAULT_MAX_WIDTH = 720;
     private static final int MAX_CROP_HEIGHT = 2400;
+
+    /** Display and window state a screenshot's coordinates belong to. */
+    static final class ScreenContext {
+        final int width, height, rotation, windowId;
+        final String fgPkg;
+
+        ScreenContext(int width, int height, int rotation, String fgPkg, int windowId) {
+            this.width = width;
+            this.height = height;
+            this.rotation = rotation;
+            this.fgPkg = fgPkg == null || fgPkg.isEmpty() ? null : fgPkg;
+            this.windowId = windowId;
+        }
+
+        static ScreenContext sizeOnly(int width, int height) {
+            return new ScreenContext(width, height, 0, null, -1);
+        }
+    }
+
     final String id = UUID.randomUUID().toString();
-    final int screenWidth, screenHeight, width, height, step;
+    final int screenWidth, screenHeight, width, height, step, rotation, windowId;
+    final String fgPkg;
     private final int left, top, regionWidth, regionHeight;
     private final boolean cropped;
     private final String caller;
 
-    private Screenshot(int w, int h, int maxWidth, Rect region, int gridStep, String caller) {
-        screenWidth = w;
-        screenHeight = h;
+    private Screenshot(ScreenContext ctx, int maxWidth, Rect region, int gridStep, String caller) {
+        screenWidth = ctx.width;
+        screenHeight = ctx.height;
+        rotation = ctx.rotation;
+        fgPkg = ctx.fgPkg;
+        windowId = ctx.windowId;
         this.caller = caller;
         cropped = region != null;
         left = cropped ? region.left : 0;
         top = cropped ? region.top : 0;
-        regionWidth = cropped ? region.width() : w;
-        regionHeight = cropped ? region.height() : h;
+        regionWidth = cropped ? region.width() : ctx.width;
+        regionHeight = cropped ? region.height() : ctx.height;
         int limit = Math.max(240, Math.min(maxWidth, 1080));
         // Unlike a full screen, a crop can be enlarged. Bound both dimensions before
         // allocating a bitmap, including a request for a one-pixel-wide vertical strip.
@@ -48,6 +72,11 @@ final class Screenshot {
     }
 
     static Screenshot create(int w, int h, JSONObject p, Screenshot last) throws BridgeException {
+        return create(ScreenContext.sizeOnly(w, h), p, last);
+    }
+
+    static Screenshot create(ScreenContext ctx, JSONObject p, Screenshot last) throws BridgeException {
+        int w = ctx.width, h = ctx.height;
         if (!p.isNull("grid") && !(p.opt("grid") instanceof Boolean)) {
             throw BridgeException.failed("invalid_args", "grid must be a boolean.");
         }
@@ -61,13 +90,13 @@ final class Screenshot {
             if (!p.isNull("crop")) {
                 throw BridgeException.failed("invalid_args", "Use either crop or center_x, center_y and zoom.");
             }
-            region = centeredRegion(w, h, p, last);
+            region = centeredRegion(ctx, p, last);
         } else if (!p.isNull("coord_space") || !p.isNull("screenshot_id")) {
             throw BridgeException.failed("invalid_args", "Use center_x, center_y and zoom or put coord_space and screenshot_id inside crop.");
         } else if (!p.isNull("crop")) {
             JSONObject c = p.optJSONObject("crop");
             if (c == null) throw BridgeException.failed("invalid_args", "crop needs x, y, width and height.");
-            boolean image = forCoordinates(last, p, c, w, h) != null;
+            boolean image = forCoordinates(last, p, c, ctx) != null;
             int maxX = image ? last.width : w;
             int maxY = image ? last.height : h;
             int x = integer(c, "x", 0, maxX - 1), y = integer(c, "y", 0, maxY - 1);
@@ -82,19 +111,20 @@ final class Screenshot {
                     last.top + (int) Math.ceil((double) bottom * last.regionHeight / last.height))
                     : new Rect(x, y, right, bottom);
         }
-        return new Screenshot(w, h, p.optInt("max_width", 540), region, step,
+        return new Screenshot(ctx, p.optInt("max_width", DEFAULT_MAX_WIDTH), region, step,
                 p.optString(RpcDispatcher.PARAM_CALLER_ID, ""));
     }
 
     // Zoom relative to the source viewport, measuring the new bounds in real pixels.
     // At an edge shift the whole rectangle inward to keep the scale constant.
-    private static Rect centeredRegion(int w, int h, JSONObject p, Screenshot last) throws BridgeException {
+    private static Rect centeredRegion(ScreenContext ctx, JSONObject p, Screenshot last) throws BridgeException {
+        int w = ctx.width, h = ctx.height;
         Object value = p.opt("zoom");
         double zoom = value instanceof Number ? ((Number) value).doubleValue() : 0;
         if (!(zoom >= 1 && zoom <= 16) || p.isNull("center_x") || p.isNull("center_y")) {
             throw BridgeException.failed("invalid_args", "Provide center_x, center_y and a zoom factor from 1 to 16.");
         }
-        Screenshot source = forCoordinates(last, p, p, w, h);
+        Screenshot source = forCoordinates(last, p, p, ctx);
         int x = integer(p, "center_x", 0, (source == null ? w : source.width) - 1);
         int y = integer(p, "center_y", 0, (source == null ? h : source.height) - 1);
         int left = 0, top = 0;
@@ -118,6 +148,11 @@ final class Screenshot {
     // A null mapping denotes physical screen coordinates.
     static Screenshot forCoordinates(Screenshot last, JSONObject p, JSONObject coords, int w, int h)
             throws BridgeException {
+        return forCoordinates(last, p, coords, ScreenContext.sizeOnly(w, h));
+    }
+
+    static Screenshot forCoordinates(Screenshot last, JSONObject p, JSONObject coords, ScreenContext ctx)
+            throws BridgeException {
         String space = coords.isNull("coord_space") ? "screen" : coords.optString("coord_space");
         if ("screen".equals(space) && coords.isNull("screenshot_id")) return null;
         if (!"screenshot".equals(space)) {
@@ -127,11 +162,24 @@ final class Screenshot {
         if (last == null || !last.caller.equals(p.optString(RpcDispatcher.PARAM_CALLER_ID, ""))) {
             throw BridgeException.notSent("no_screenshot", "Take a screenshot with this client first.");
         }
-        last.checkSize(w, h);
+        last.checkContext(ctx);
         if (!coords.isNull("screenshot_id") && !last.id.equals(coords.opt("screenshot_id"))) {
             throw BridgeException.notSent("stale_screenshot", "A newer screenshot replaced this image.");
         }
         return last;
+    }
+
+    void checkContext(ScreenContext current) throws BridgeException {
+        checkSize(current.width, current.height);
+        if (current.rotation != rotation) {
+            throw BridgeException.notSent("stale_screenshot", "The screen orientation changed since the screenshot.");
+        }
+        if (fgPkg != null && current.fgPkg != null && !fgPkg.equals(current.fgPkg)) {
+            throw BridgeException.notSent("stale_screenshot", "The foreground app changed since the screenshot.");
+        }
+        if (windowId >= 0 && current.windowId >= 0 && windowId != current.windowId) {
+            throw BridgeException.notSent("stale_screenshot", "The active window changed since the screenshot.");
+        }
     }
 
     void checkSize(int w, int h) throws BridgeException {
@@ -189,6 +237,8 @@ final class Screenshot {
         result.put("screen_height", screenHeight);
         result.put("image_width", width);
         result.put("image_height", height);
+        result.put("rotation", (rotation & 3) * 90);
+        if (fgPkg != null) result.put("package", fgPkg);
         if (step > 0) result.put("grid", true).put("grid_step", step);
         if (cropped) {
             result.put("crop", new JSONObject().put("x", left).put("y", top)

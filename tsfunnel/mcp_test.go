@@ -107,15 +107,15 @@ func TestToolsListCoversAllSeventeenTools(t *testing.T) {
 			t.Errorf("tool %q has no object input schema", name)
 		}
 	}
-	if len(tools) != 17 || len(listed) != 17 {
-		t.Fatalf("got %d tools (%d distinct), want 17", len(tools), len(listed))
+	if len(tools) != 20 || len(listed) != 20 {
+		t.Fatalf("got %d tools (%d distinct), want 20", len(tools), len(listed))
 	}
 	for name := range toolActions {
 		if !listed[name] {
 			t.Errorf("tool %q can be called but is not listed", name)
 		}
 	}
-	for _, name := range []string{"phone_wait", "phone_open_url", "phone_read_list", "phone_script", "phone_run_script", "phone_scripts"} {
+	for _, name := range []string{"phone_wait", "phone_open_url", "phone_read_list", "phone_drag", "phone_pinch", "phone_key", "phone_script", "phone_run_script", "phone_scripts"} {
 		if !listed[name] {
 			t.Errorf("new tool %q is missing", name)
 		}
@@ -794,6 +794,8 @@ func TestImageGesturesForwardCaptureID(t *testing.T) {
 	for tool, args := range map[string]map[string]any{
 		"phone_click":  {"x": 450, "y": 170},
 		"phone_scroll": {"x1": 194, "y1": 941, "x2": 358, "y2": 941},
+		"phone_drag":   {"x1": 100, "y1": 200, "x2": 300, "y2": 400},
+		"phone_pinch":  {"scale": 2.0, "center_x": 360, "center_y": 800},
 	} {
 		args["coord_space"], args["screenshot_id"] = "screenshot", "image-2"
 		body, _ := callTool(t, app, context.Background(), tool, args)
@@ -918,8 +920,72 @@ func TestClickOnlyCapturesOnExplicitOptInAndConfirmedDelivery(t *testing.T) {
 
 func TestScriptCannotRequestImageInsideClick(t *testing.T) {
 	app, b := newScriptApp(t, nil)
-	out := runTestScript(t, app, fullCaller, `click("OK",{return_screenshot:true})`, nil)
-	if out["error_code"] != "invalid_args" || b.count("click")+b.count("screenshot") != 0 {
-		t.Fatalf("out=%v calls=%v", out, b.list())
+	for _, code := range []string{
+		`click("OK",{return_screenshot:true})`,
+		`drag({x1:10,y1:20,x2:50,y2:80,return_screenshot:true})`,
+		`pinch(2.0,{return_screenshot:true})`,
+	} {
+		out := runTestScript(t, app, fullCaller, code, nil)
+		if out["error_code"] != "invalid_args" || b.count("click")+b.count("drag")+b.count("pinch")+b.count("screenshot") != 0 {
+			t.Fatalf("%s: out=%v calls=%v", code, out, b.list())
+		}
+	}
+}
+
+func TestDragAndPinchReturnScreenshotAndRejectReadOnly(t *testing.T) {
+	for _, tc := range []struct {
+		tool   string
+		action string
+		args   map[string]any
+	}{
+		{"phone_drag", "drag", map[string]any{"x1": 10, "y1": 20, "x2": 80, "y2": 120, "return_screenshot": true}},
+		{"phone_pinch", "pinch", map[string]any{"scale": 2.0, "return_screenshot": true}},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			b := &scriptBridge{}
+			app := newBridgeApp(t, func(req bridgeRequest) any {
+				b.record(req)
+				if req.Action == tc.action {
+					return map[string]any{"outcome": outcomeSent, "method": "gesture_" + tc.action}
+				}
+				return map[string]any{"base64": "QUJD", "image_width": 720, "screenshot_id": "after-" + tc.action, "rotation": 90, "package": "com.maps"}
+			})
+			// Read-only caller is refused before touching the phone.
+			roCtx := withCaller(context.Background(), readCaller)
+			body, isErr := callTool(t, app, roCtx, tc.tool, tc.args)
+			if !isErr || !strings.Contains(body, "insufficient_scope") || len(b.list()) != 0 {
+				t.Fatalf("read-only %s: err=%v body=%s calls=%v", tc.tool, isErr, body, b.list())
+			}
+			// Control caller gets the action + fresh screenshot with rotation/package metadata.
+			ctx := withCaller(context.Background(), fullCaller)
+			resp := app.handleRPC(ctx, map[string]any{"id": 9, "method": "tools/call",
+				"params": map[string]any{"name": tc.tool, "arguments": tc.args}})
+			res := resp["result"].(map[string]any)
+			content := res["content"].([]map[string]any)
+			if len(content) != 2 || content[0]["data"] != "QUJD" || strings.Join(b.list(), ",") != tc.action+",screenshot" {
+				t.Fatalf("%s: res=%v calls=%v", tc.tool, res, b.list())
+			}
+			meta := decode(t, content[1]["text"].(string))
+			shot := meta["screenshot"].(map[string]any)
+			if shot["screenshot_id"] != "after-"+tc.action || shot["rotation"] != float64(90) || shot["package"] != "com.maps" {
+				t.Fatalf("%s shot meta: %v", tc.tool, shot)
+			}
+		})
+	}
+}
+
+func TestPhoneKeyRequiresControlScope(t *testing.T) {
+	b := &scriptBridge{}
+	app := newBridgeApp(t, func(req bridgeRequest) any {
+		b.record(req)
+		return map[string]any{"outcome": outcomeSent, "key": req.Params["key"], "method": "ime_key", "sent_count": 1}
+	})
+	body, isErr := callTool(t, app, withCaller(context.Background(), readCaller), "phone_key", map[string]any{"key": "enter"})
+	if !isErr || !strings.Contains(body, "insufficient_scope") || len(b.list()) != 0 {
+		t.Fatalf("read-only phone_key: err=%v body=%s calls=%v", isErr, body, b.list())
+	}
+	body, isErr = callTool(t, app, withCaller(context.Background(), fullCaller), "phone_key", map[string]any{"key": "backspace", "repeat": 3})
+	if isErr || b.count("key") != 1 || !strings.Contains(body, `"outcome":"sent"`) {
+		t.Fatalf("control phone_key: err=%v body=%s calls=%v", isErr, body, b.list())
 	}
 }

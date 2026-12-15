@@ -2,7 +2,7 @@
 
 # MCP tools
 
-17 tools. Results are compact text: a one-line JSON verdict, then (for anything that shows the screen) one
+20 tools. Results are compact text: a one-line JSON verdict, then (for anything that shows the screen) one
 line per node.
 
 | Tool | What it does |
@@ -11,10 +11,13 @@ line per node.
 | `phone_get_tree` | The current screen as a compact tree (`format: "json"` for one object per node). `only_interactive`, `max_nodes` |
 | `phone_screenshot` | Visual fallback for canvases, WebViews and images: a JPEG with optional `grid`, `grid_step`, `zoom` and `crop`. See [image coordinates](#image-coordinates). Android 11+ |
 | `phone_wait` | Wait up to 10 s for `text`, `text_gone` (optional `exact: true`), `package` and/or a node matching [selector](#selectors) keys (`desc`, `hint`, `text_regex`, `res_id`, `class`, `within`), then return the screen. Use instead of polling |
-| `phone_click` | Click by `node_id`, a [selector](#selectors), or `x`/`y` (`coord_space: "screenshot"` for image pixels); `long_click` and `return_screenshot`. Never delivered twice |
+| `phone_click` | Click by `node_id`, a [selector](#selectors), or `x`/`y` (`coord_space: "screenshot"` for image pixels); `long_click`, `double_click` and `return_screenshot`. Never delivered twice |
 | `phone_type` | Set the text of the focused field, of `node_id`, or of the field a `target` [selector](#selectors) names (any Unicode); `append`, `submit` (the field's IME action) |
 | `phone_scroll` | Scroll by `direction`, keep going `until_text` is visible (optional `exact: true`), or swipe between screen or [image coordinates](#image-coordinates) |
-| `phone_global_action` | `back`, `home`, `recents`, `notifications`, `wake` |
+| `phone_drag` | Press, optionally hold (`hold_ms`, default 500 ms for long-press drags; `0` for immediate slider/canvas drags), and drag between nodes, selectors, or screen/[image coordinates](#image-coordinates); `return_screenshot` |
+| `phone_pinch` | Two-finger pinch zoom (`scale > 1` zooms in, `scale < 1` zooms out) centered on `node_id`, `center_x`/`center_y` or usable screen center; `return_screenshot` |
+| `phone_key` | Send a special key (Android 13+): editor keys (`enter`, `backspace`, `delete`, `tab`, `escape`, `move_home`, `move_end`, `page_up`, `page_down`, `select_all`) or D-pad navigation (`dpad_up`, `dpad_down`, `dpad_left`, `dpad_right`, `dpad_center`); `repeat` |
+| `phone_global_action` | `back`, `home`, `recents`, `notifications`, `quick_settings`, `dismiss_notifications` (Android 12+), `wake` |
 | `phone_list_apps` | Installed launchable apps, optionally filtered by `query` |
 | `phone_open_app` | Launch by package or display name; `launched` reports whether it reached the foreground |
 | `phone_open_url` | Open an `http(s)` URL (app schemes need `allow_deep_link: true`; `intent:`, `file:`, `content:` are refused) |
@@ -49,7 +52,7 @@ windows: system com.android.systemui [0,0,1080,91] | app com.android.settings "S
 
 - One line per node: `[node_id] Class "text" desc="…" hint="…" #res_id flags [left,top,right,bottom]`.
   Labels inside a clickable row are folded into the row (`a | b`).
-- `phone_click`, `phone_type`, `phone_scroll`, `phone_open_app`, `phone_open_url` and `phone_global_action`
+- `phone_click`, `phone_type`, `phone_scroll`, `phone_drag`, `phone_pinch`, `phone_key`, `phone_open_app`, `phone_open_url` and `phone_global_action`
   wait for the screen to settle and return the new tree with `window_changed` / `app_changed`
   (`return_tree:false` skips both unless a click requests a screenshot or an explicit `settle` is given), so there is no need to call `phone_get_tree` after them.
 - Screen tools (`phone_get_tree`, `phone_wait`, `phone_click`, `phone_type`, `phone_scroll`, `phone_global_action`,
@@ -79,9 +82,9 @@ includes `grid_step` in image pixels. For example, a target at (150, 400) in the
 resizes the image. A plain screenshot (the default) also accepts image coordinates.
 
 Each image has a new `screenshot_id`. Pass it alongside `coord_space:"screenshot"` in `phone_click`,
-in `phone_scroll` for both swipe endpoints, at the top level for a centered zoom, or inside the next `crop`. This rejects an older image
-with `stale_screenshot` even if the new image has the same dimensions. Omitting the ID uses the
-latest mapping. Omitting both fields uses physical screen pixels.
+in `phone_scroll` for both swipe endpoints, in `phone_drag` and `phone_pinch`, at the top level for a centered zoom, or inside the next `crop`. This rejects an older image
+with `stale_screenshot` even if the new image has the same dimensions. Omitting the ID uses this
+client's latest mapping. Omitting both fields uses physical screen pixels.
 
 ### Zoom around a point
 
@@ -93,20 +96,20 @@ and height. The default source is the full screen in physical pixels. With `coor
 the source is the last JPEG, even if it was already zoomed. Near edges the region shifts to fit.
 Check the actual target position in the new JPEG before clicking. Its `crop` reports screen pixels.
 
-### Capture after a click
+### Capture after a click, drag or pinch
 
-On Android 11+, add `return_screenshot:true` to `phone_click` to get a fresh, unmarked full-screen
-JPEG at the default width after a delivered click. By default the tree also returns. For visual-only
+On Android 11+, add `return_screenshot:true` to `phone_click`, `phone_drag` or `phone_pinch` to get a fresh, unmarked full-screen
+JPEG at the default width after a delivered input. By default the tree also returns. For visual-only
 navigation use, for example,
 `{"x":150,"y":400,"coord_space":"screenshot","screenshot_id":"source-id","return_screenshot":true,"return_tree":false}`.
-The click waits for settling, but a game may still be animating. The response includes the image
+The action waits for settling, but a game or map may still be animating. The response includes the image
 and a `screenshot` object with dimensions and a fresh `screenshot_id`. Use that new ID for the next
 image action. Send actions sequentially. Scripts cannot request images.
 
 The optional capture uses the same screen lease and protections as `phone_screenshot`. With
-`not_sent` or `unknown` no follow-up capture runs. If a delivered click is followed by a blocked
-or failed capture, the click retains `outcome:"sent"` and returns `screenshot_error` without an
-image. An unsupported Android version also follows this rule. Never repeat the click to recover
+`not_sent` or `unknown` no follow-up capture runs. If a delivered input is followed by a blocked
+or failed capture, the input retains `outcome:"sent"` and returns `screenshot_error` without an
+image. An unsupported Android version also follows this rule. Never repeat the input to recover
 a missing image.
 
 ### Zoom into a rectangle
@@ -128,12 +131,13 @@ Dense grids label only major lines.
 `crop` takes a top-left corner and positive dimensions inside the screen. Its `coord_space` defaults
 to `screen`. Use `screenshot` to select part of the previous JPEG, including a previous crop.
 The response always describes the actual crop in screen pixels. Each crop scales proportionally to
-`max_width` (default 540, clamped to 240–1080), with a height limit of 2400 pixels. Omit `crop`
+`max_width` (default 720, clamped to 240–1080), with a height limit of 2400 pixels. Omit `crop`
 to return to the full screen.
 
-Only the last successful screenshot sets the scale, and only its client can reuse it. Retake it
-after a screen change. A different screen size causes `stale_screenshot`, but the phone cannot
-detect every change of content at the same size.
+Each client keeps its own latest screenshot geometry (never pixels); a capture by another client does
+not overwrite it. A change in screen size, orientation (including 180° flips), foreground app, or
+active window causes `stale_screenshot`, and protected screens clear cached captures. Retake the
+screenshot after visual changes within the same window.
 
 ## Editors missing from the tree
 
@@ -243,7 +247,8 @@ return {total: total, count: items.length};
 | `status()`, `read(opts)` | `phone_status`; the screen as JSON (`phone_get_tree` with `format: "json"`) |
 | `find(selector, opts)` | Read-only: `{package, count, matches: [{node_id, text, desc, hint, res_id, class, bounds, clickable, editable, enabled}]}`; on an unchanged screen earlier ids stay valid |
 | `readField(selector, {take, regex, index})` | One match's text (or the `take` field: `text`, `desc`, `hint`, `res_id` or `class`; anything else throws `invalid_args`); with `regex`, its first group |
-| `click(target, opts)`, `type(text, opts)`, `scroll(direction or opts, opts)` | The input tools; a string target is a `text`, a number a `node_id`. Each waits for and returns the settled tree; pass `{return_tree: false}` for a tap that changes no screen, `{return_tree: false, settle: "fast"}` to settle without a tree, or `{settle: "fast" \| "none"}` for faster steps |
+| `click(target, opts)`, `type(text, opts)`, `scroll(direction or opts, opts)` | The input tools; a string target is a `text`, a number a `node_id`. `click` accepts `long_click` and `double_click`. Each waits for and returns the settled tree; pass `{return_tree: false}` for a tap that changes no screen, `{return_tree: false, settle: "fast"}` to settle without a tree, or `{settle: "fast" \| "none"}` for faster steps |
+| `drag(opts)`, `pinch(scale or opts, opts)`, `key(name, opts)` | Compound gestures and special keys, as the tools of the same name (`pinch(2.0)` zooms in; `key("backspace", {repeat: 3})` repeats) |
 | `wait(text or selector, opts)` | `phone_wait`; `wait("Done")` is `wait({text: "Done"})`, an object may hold selector keys, and `opts` adds `timeout_ms` / `settle`. Throws `wait_timeout` when the condition did not hold |
 | `globalAction(name, opts)`, `openApp(app, opts)`, `openUrl(url, opts)`, `apps(query)` | As the tools of the same name |
 | `notifications(opts)`, `replyNotification(opts)`, `readList(opts)` | As the tools of the same name |

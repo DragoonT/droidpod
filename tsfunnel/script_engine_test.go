@@ -793,3 +793,38 @@ func TestScriptFailureScreenUsesFastSettle(t *testing.T) {
 		t.Fatalf("failureScreen get_tree params = %#v, want settle=fast", getTreeParams)
 	}
 }
+
+func TestScriptCompoundGesturesAndKey(t *testing.T) {
+	var seen []bridgeRequest
+	app, _ := newScriptApp(t, func(req bridgeRequest) any {
+		seen = append(seen, req)
+		return map[string]any{"outcome": outcomeSent, "method": "ok"}
+	})
+	code := `
+		click("Photo", {double_click: true});
+		drag({x1: 10, y1: 20, x2: 10, y2: 200, hold_ms: 0});
+		pinch(2.5, {center_x: 360, center_y: 800});
+		pinch({scale: 0.5});
+		key("backspace", {repeat: 4});
+		return true;
+	`
+	out := runTestScript(t, app, fullCaller, code, nil)
+	if out["ok"] != true || out["outcome"] != outcomeSent || len(seen) != 5 {
+		t.Fatalf("out=%v seen=%v", out, seen)
+	}
+	if seen[0].Action != "click" || seen[0].Params["double_click"] != true {
+		t.Fatalf("click: %v", seen[0])
+	}
+	if seen[1].Action != "drag" || seen[1].Params["hold_ms"] != float64(0) {
+		t.Fatalf("drag: %v", seen[1])
+	}
+	if seen[2].Action != "pinch" || seen[2].Params["scale"] != float64(2.5) || seen[2].Params["center_x"] != float64(360) {
+		t.Fatalf("pinch 1: %v", seen[2])
+	}
+	if seen[3].Action != "pinch" || seen[3].Params["scale"] != float64(0.5) {
+		t.Fatalf("pinch 2: %v", seen[3])
+	}
+	if seen[4].Action != "key" || seen[4].Params["key"] != "backspace" || seen[4].Params["repeat"] != float64(4) {
+		t.Fatalf("key: %v", seen[4])
+	}
+}
