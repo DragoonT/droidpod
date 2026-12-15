@@ -24,8 +24,8 @@ func init() {
 	errorHints["script_not_found"] = "Use phone_scripts with action \"list\" to see the saved scripts."
 	errorHints["script_timeout"] = "The script hit its time limit. Inputs it sent may have landed: check the screen before running it again."
 	errorHints["script_action_limit"] = "The script sent as many inputs as it may. Split the work into several runs."
-	errorHints["script_syntax_error"] = "Nothing ran. Fix the JavaScript syntax error and retry."
-	errorHints["script_error"] = "The script threw an error. Check error, logs and failed_call."
+	errorHints["script_syntax_error"] = "Nothing ran. Fix the JavaScript syntax error and retry (ES5.1+, no async; see droidpod://script-api)."
+	errorHints["script_error"] = "The script threw an error. Check error, logs and failed_call (see droidpod://script-api)."
 	errorHints["revoked"] = "The user revoked this connection's access on the phone. Stop; do not retry."
 	errorHints["script_changed"] = "The saved script changed after the request was made. Read it again with phone_scripts get, then retry."
 	errorHints["output_too_large"] = "Return less data from the script, or split it into several runs."
@@ -97,6 +97,23 @@ func (a *App) handleScriptTool(ctx context.Context, id any, name string, args ma
 		args = map[string]any{}
 	}
 	control := !hasCaller || scopeAllowsControl(caller.Scope)
+	if name == "phone_scripts" {
+		if action := optString(args, "action"); action == "save" || action == "delete" {
+			if a.isPaused() {
+				return errorResult(id, true, &phoneError{outcomeNotSent, "paused", pausedMessage})
+			}
+			if a.callerRevoked(caller) {
+				return errorResult(id, true, &phoneError{outcomeNotSent, "revoked", errAccessRevoked.Error()})
+			}
+			if !control {
+				return errorResult(id, true, &phoneError{outcomeNotSent, "insufficient_scope",
+					"this connection was approved for " + scopeRead + " only, so it cannot " + action + " scripts"})
+			}
+		}
+	}
+	if pe := validateToolArgs(name, args); pe != nil {
+		return scriptArgError(id, pe.Msg)
+	}
 	switch name {
 	case "phone_script":
 		return a.toolScript(ctx, id, args, caller, hasCaller, control)
