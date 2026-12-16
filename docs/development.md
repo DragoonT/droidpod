@@ -124,10 +124,21 @@ gh workflow run release.yml -f bump=minor   # or patch, or major: your decision
 The workflow sets the version in every file that holds it ([`scripts/bump-version.py`](../scripts/bump-version.py)),
 raises `versionCode`, tests, builds, and publishes to GitHub Releases and the MCP Registry. Do not change versions
 in a pull request. If a run fails halfway, the next one finishes that version first. The notes list the titles of
-merged pull requests, so write titles that a user can understand. Updates are manual for users: the app does not
-announce new versions.
+merged pull requests, so write titles that a user can understand. Phones look for a new release once a day and
+offer it to the owner and to paired agents, so a release starts spreading at once.
 
 Fixes go into the next release only; older versions get no updates of their own.
+
+**What installed apps rely on.** `Updater` and `UpdateRules` in the app read releases without asking an API, so
+these must stay as they are, or phones already out there stop finding updates:
+
+- The newest full release is at `releases/latest` and its tag is `vX.Y.Z`.
+- It holds `droidpod-<tag>.apk`, `droidpod-<tag>-armeabi-v7a.apk` and `SHA256SUMS.txt`, which lists both.
+- `versionName` is the tag without `v`, and `versionCode` is higher than in every earlier release.
+- It is signed with the same key, whose certificate is `UpdateRules.RELEASE_CERT`. Android installs an update
+  only over the same signature, so without that key no installed copy can be updated: keep a backup of it.
+
+A copy signed with any other key, such as your own build, shows that it cannot update itself.
 
 **CI and signing.** [`ci.yml`](../.github/workflows/ci.yml) vets, tests and builds both `arm64-v8a` and
 `armeabi-v7a` APKs on every push and pull request to `main`. [`release.yml`](../.github/workflows/release.yml)

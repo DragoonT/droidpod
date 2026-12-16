@@ -153,7 +153,13 @@ final class ControlClient {
      * @return true if the client was revoked, false if it was already gone
      */
     public static boolean revokeClient(Context ctx, String clientId) throws Exception {
-        JSONObject res = controlCall("POST", "/control/revoke", new JSONObject().put("client_id", clientId), 4000);
+        JSONObject res;
+        try {
+            res = controlCall("POST", "/control/revoke", new JSONObject().put("client_id", clientId), 4000);
+        } finally {
+            // Whatever the answer: tsfunnel also cuts a client off when it cannot write that down.
+            Updater.cancelAgentUpdate(clientId);
+        }
         int status = res.optInt("http_status", 0);
         if (status == 404) {
             dropCachedClient(clientId);
@@ -217,7 +223,12 @@ final class ControlClient {
      * @return how many connected clients lost access
      */
     public static int revokeAll(Context ctx) throws Exception {
-        JSONObject res = control("POST", "/control/revoke_all", new JSONObject());
+        JSONObject res;
+        try {
+            res = control("POST", "/control/revoke_all", new JSONObject());
+        } finally {
+            Updater.cancelAgentUpdate(null);
+        }
         if (!res.optBoolean("ok", false)) {
             throw new IOException("revoke_all failed: " + res.optString("error", "unknown"));
         }

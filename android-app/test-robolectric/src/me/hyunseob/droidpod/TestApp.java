@@ -74,9 +74,20 @@ final class TestApp {
             e.pairingFailures = 0;
             e.webhookLast = "";
             e.webhookLastOk = true;
+            e.updateLatest = "";
+            e.updateCheckedAt = 0L;
+            e.updateChecking = false;
+            e.updateCheckFailed = false;
+            e.updatePhase = UpdateRules.IDLE;
+            e.updatePercent = 0;
+            e.updateError = "";
             e.legacyScreenshotReady = false;
             e.legacyConsentPending = false;
         });
+        ReflectionHelpers.setStaticField(Updater.class, "job", null);
+        ReflectionHelpers.setStaticField(Updater.class, "lastTryElapsed", -1L);
+        // No test may reach GitHub.
+        ReflectionHelpers.setStaticField(Updater.class, "net", new FakeReleases());
         LegacyScreenCapture.setBackendForTest(null);
         ReflectionHelpers.setStaticField(BridgeService.class, "lastAlertKey", "");
         ReflectionHelpers.setStaticField(BridgeService.class, "instance", null);
@@ -147,8 +158,9 @@ final class TestApp {
             }
         }
         shadowOf(Looper.getMainLooper()).idle();
-        for (String pool : new String[] {"controlPool", "webhookPool"}) {
-            Class<?> owner = pool.equals("controlPool") ? ControlClient.class : Webhooks.class;
+        for (String pool : new String[] {"controlPool", "webhookPool", "updatePool"}) {
+            Class<?> owner = pool.equals("controlPool") ? ControlClient.class
+                    : pool.equals("webhookPool") ? Webhooks.class : Updater.class;
             ExecutorService executor = ReflectionHelpers.getStaticField(owner, pool);
             try {
                 executor.submit(() -> { }).get(20, TimeUnit.SECONDS);
