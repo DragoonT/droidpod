@@ -51,8 +51,18 @@ final class RpcDispatcher {
             "intent", "android-app", "file", "content", "javascript", "data", "about", "blob"));
     private static final Set<String> NO_KEYS = java.util.Collections.emptySet();
     private static final Set<String> LIST_APPS_KEYS = new HashSet<>(Arrays.asList("query"));
-    private static final Set<String> OPEN_APP_KEYS = new HashSet<>(Arrays.asList("app", "return_tree", "settle"));
-    private static final Set<String> OPEN_URL_KEYS = new HashSet<>(Arrays.asList("url", "allow_deep_link", "return_tree", "settle"));
+    private static final Set<String> OPEN_APP_KEYS = new HashSet<>(Arrays.asList(
+            "app", "timeout_ms", "return_tree", "settle"));
+    private static final Set<String> OPEN_URL_KEYS = new HashSet<>(Arrays.asList(
+            "url", "allow_deep_link", "wait_package", "timeout_ms", "return_tree", "settle"));
+    private static final Set<String> RELEASE_KEYS = java.util.Collections.emptySet();
+    /**
+     * How long open_app and open_url wait for an app to come up. A cold start
+     * or a link that passes through a browser takes more than 5 s on a slow
+     * phone. The wait ends as soon as the app is there.
+     */
+    private static final long OPEN_WAIT_MS = 8000;
+    private static final long OPEN_WAIT_MAX_MS = 10000;
     private static final Set<String> NOTIFICATIONS_KEYS = new HashSet<>(Arrays.asList(
             "package_filter", "limit", "only_replyable"));
     private static final int JOURNAL_SIZE = 5;
@@ -64,6 +74,8 @@ final class RpcDispatcher {
      */
     private static final ReentrantLock inputLock = new ReentrantLock();
     private static volatile String busyWith = "";
+    /** The client whose call last used the screen; the display hold and the indicator are that one's. */
+    private static volatile String screenCaller = "";
 
     private static final class JournalEntry {
         String tool;
@@ -100,6 +112,7 @@ final class RpcDispatcher {
             return BridgeException.guarded("paused", "DroidPod is paused on the phone.").toJson(true);
         }
         if (!mutating) {
+            if (showOverlay) screenCaller = p.optString(PARAM_CALLER_ID, "");
             boolean overlayStarted = startOverlay(ax, callerName, action);
             JSONObject result;
             try {
@@ -129,6 +142,7 @@ final class RpcDispatcher {
         boolean provisional = false;
         try {
             busyWith = action;
+            if (showOverlay) screenCaller = p.optString(PARAM_CALLER_ID, "");
             // Node ids from before this input are no longer added to by a find.
             PhoneAccessibilityService service = PhoneAccessibilityService.instance;
             if (service != null) service.noteInput();
@@ -430,12 +444,30 @@ final class RpcDispatcher {
 
         if ("open_app".equals(action)) {
             PhoneAccessibilityService.rejectUnknownKeys(p, OPEN_APP_KEYS, true, "phone_open_app", null);
-            return openApp(p);
+            return openApp(p, deadline);
         }
 
         if ("open_url".equals(action)) {
             PhoneAccessibilityService.rejectUnknownKeys(p, OPEN_URL_KEYS, true, "phone_open_url", null);
-            return openUrl(p);
+            return openUrl(p, deadline);
+        }
+
+        if ("release".equals(action)) {
+            // The client gave the screen up (phone_release); tsfunnel holds the lease itself.
+            PhoneAccessibilityService.rejectUnknownKeys(p, RELEASE_KEYS, false, "phone_release", null);
+            // An input goes on when the client that sent it hangs up, and the
+            // screen is not free before it has ended.
+            if (!inputLock.tryLock()) {
+                throw BridgeException.failed("busy",
+                        "An input (phone_" + busyWith + ") is still running on the phone.");
+            }
+            try {
+                // This can arrive late, when another client is using the screen already.
+                if (ax != null && screenCaller.equals(p.optString(PARAM_CALLER_ID, ""))) ax.endControl();
+            } finally {
+                inputLock.unlock();
+            }
+            return new JSONObject().put("released", true);
         }
 
         if ("update".equals(action)) {
@@ -586,8 +618,26 @@ final class RpcDispatcher {
         return pool.keySet().iterator().next();
     }
 
-    private JSONObject openApp(JSONObject p) throws Exception {
+    /**
+     * When to stop waiting for an app to come up, as an uptime. Leaves time to
+     * settle on the new screen and read it before the RPC deadline. Near the
+     * end of a script there is less than that: the wait then gets half of it,
+     * since both normally take a fraction of their limit.
+     */
+    private static long openWaitEnd(JSONObject p, Integer timeoutMs, long deadline) throws BridgeException {
+        long timeout = timeoutMs == null ? OPEN_WAIT_MS : Math.max(0, Math.min(timeoutMs, OPEN_WAIT_MAX_MS));
+        long now = SystemClock.uptimeMillis();
+        long left = Math.max(0, deadline - now);
+        return now + Math.min(timeout, Math.max(left - PhoneAccessibilityService.finishReserveMs(p), left / 2));
+    }
+
+    private static long until(long end) {
+        return Math.max(0, end - SystemClock.uptimeMillis());
+    }
+
+    private JSONObject openApp(JSONObject p, long deadline) throws Exception {
         PhoneAccessibilityService.parseSettle(p, true);
+        Integer timeoutMs = PhoneAccessibilityService.strictInt(p, "timeout_ms", true);
         String appQuery = p.optString("app", "");
         if (appQuery.trim().isEmpty()) throw BridgeException.notSent("invalid_args", "app is required.");
         boolean guard = Prefs.sensitiveGuardEnabled(ctx);
@@ -620,16 +670,24 @@ final class RpcDispatcher {
         out.put("package", targetPkg);
         if (ax != null) {
             // startActivity only queues the launch; say whether the app really came up.
-            out.put("launched", ax.waitForForeground(targetPkg, 4000));
+            out.put("launched", ax.waitForForeground(targetPkg, until(openWaitEnd(p, timeoutMs, deadline))));
             ax.finishAction(out, before, SystemClock.uptimeMillis(), p);
         }
         return out;
     }
 
-    private JSONObject openUrl(JSONObject p) throws Exception {
+    private JSONObject openUrl(JSONObject p, long deadline) throws Exception {
         PhoneAccessibilityService.SettleMode settleMode = PhoneAccessibilityService.parseSettle(p, true);
+        Integer timeoutMs = PhoneAccessibilityService.strictInt(p, "timeout_ms", true);
         String url = p.optString("url", "").trim();
         if (url.isEmpty()) throw BridgeException.notSent("invalid_args", "url is required.");
+        String waitPkg = p.isNull("wait_package") ? null : p.optString("wait_package").trim();
+        if (waitPkg != null && waitPkg.isEmpty()) {
+            throw BridgeException.notSent("invalid_args", "wait_package is blank.");
+        }
+        if (timeoutMs != null && waitPkg == null) {
+            throw BridgeException.notSent("invalid_args", "timeout_ms needs wait_package.");
+        }
         // Uri.parse, never Intent.parseUri: an intent: URL could name any
         // component and carry arbitrary extras.
         Uri uri = Uri.parse(url).normalizeScheme();
@@ -660,12 +718,22 @@ final class RpcDispatcher {
         Intent view = new Intent(Intent.ACTION_VIEW, uri);
         view.addCategory(Intent.CATEGORY_BROWSABLE);
         view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        if (Prefs.sensitiveGuardEnabled(ctx)) {
-            // A link can be a side door into a protected app.
-            ResolveInfo handler = ctx.getPackageManager().resolveActivity(view, PackageManager.MATCH_DEFAULT_ONLY);
-            if (handler != null && handler.activityInfo != null
-                    && Prefs.sensitiveApps(ctx).covers(handler.activityInfo.packageName)) {
-                throw BridgeException.blockedApp(handler.activityInfo.packageName);
+        ResolveInfo handler = ctx.getPackageManager().resolveActivity(view, PackageManager.MATCH_DEFAULT_ONLY);
+        String handlerPkg = handler != null && handler.activityInfo != null ? handler.activityInfo.packageName : null;
+        // A link can be a side door into a protected app.
+        if (handlerPkg != null && Prefs.sensitiveGuardEnabled(ctx) && Prefs.sensitiveApps(ctx).covers(handlerPkg)) {
+            throw BridgeException.blockedApp(handlerPkg);
+        }
+        if (waitPkg != null) {
+            // Refused like open_app refuses it, so the wait never tells when a protected app is up.
+            if (Prefs.sensitiveGuardEnabled(ctx) && Prefs.sensitiveApps(ctx).covers(waitPkg)) {
+                throw BridgeException.blockedApp(waitPkg);
+            }
+            // Launchable apps only, as phone_list_apps lists them: whether any
+            // other package is installed is nothing a client can ask.
+            if (ctx.getPackageManager().getLaunchIntentForPackage(waitPkg) == null) {
+                throw BridgeException.notSent("app_not_found",
+                        "wait_package " + waitPkg + " is not a launchable app on this phone.");
             }
         }
         requireUsableScreen();
@@ -686,10 +754,13 @@ final class RpcDispatcher {
             boolean wantTree = p.optBoolean("return_tree", true);
             boolean waitChange = (wantTree || PhoneAccessibilityService.hasExplicitSettle(p))
                     && settleMode != PhoneAccessibilityService.SettleMode.NONE;
-            if (waitChange) {
-                ax.waitForChange(before, settleMode == PhoneAccessibilityService.SettleMode.FAST ? 1200 : 2500);
+            if (waitPkg != null) {
+                ax.finishLink(out, before, p, waitPkg, waitPkg.equals(handlerPkg),
+                        openWaitEnd(p, timeoutMs, deadline));
+            } else {
+                if (waitChange) ax.waitForChange(before, PhoneAccessibilityService.changeWaitMs(settleMode));
+                ax.finishAction(out, before, SystemClock.uptimeMillis(), p);
             }
-            ax.finishAction(out, before, SystemClock.uptimeMillis(), p);
         }
         return out;
     }
