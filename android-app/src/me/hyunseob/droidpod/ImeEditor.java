@@ -12,6 +12,19 @@ final class ImeEditor {
     // Reject capped replies, including a long selection (not bounded by the before/after counts).
     private static final int DIRECT_LIMIT = 4096;
     private static final int NODE_LIMIT = 100000;
+    /**
+     * SurroundingText's offset when the editor does not know where its text starts. The
+     * platform answers it for every InputConnection that does not implement
+     * getSurroundingText, Jetpack Compose fields among them.
+     */
+    private static final int UNKNOWN_OFFSET = -1;
+    /**
+     * A Compose field answers as if a step were done before the app has taken it over on
+     * its next frame. Until then the answer proves nothing, and the next step can be lost:
+     * a cursor moved right after Select all jumps back to the whole text, which the write
+     * would then replace. Leave a few frames after every step.
+     */
+    private static final int SETTLE_MS = 150;
 
     interface Connection {
         SurroundingText read(int limit);
@@ -68,11 +81,32 @@ final class ImeEditor {
             throw BridgeException.notSent("ime_text_unavailable", "The editor did not supply surrounding text.");
         }
         int n = st.getText().length();
-        if (st.getOffset() != 0 || n >= limit || Math.min(st.getSelectionStart(), st.getSelectionEnd()) < 0
+        // An unknown start is settled by write(), which selects the whole text.
+        if ((st.getOffset() != 0 && st.getOffset() != UNKNOWN_OFFSET) || n >= limit
+                || Math.min(st.getSelectionStart(), st.getSelectionEnd()) < 0
                 || Math.max(st.getSelectionStart(), st.getSelectionEnd()) > n) {
             throw BridgeException.notSent("ime_text_incomplete", "Cannot establish the editor's text range.");
         }
         return st;
+    }
+
+    /** Ask the app to select all and check that this is the whole of {@code text}. */
+    private void selectWhole(String text, Check check, int limit, int settle) throws BridgeException {
+        connection.selectAll();
+        SystemClock.sleep(settle);
+        SurroundingText all = read(check, limit);
+        if (!text.contentEquals(all.getText()) || Math.min(all.getSelectionStart(), all.getSelectionEnd()) != 0
+                || Math.max(all.getSelectionStart(), all.getSelectionEnd()) != text.length()) throw uncertain();
+    }
+
+    private void moveToEnd(String text, Check check, int limit, int settle) throws BridgeException {
+        int n = text.length();
+        check.check();
+        connection.select(n, n);
+        SystemClock.sleep(settle);
+        SurroundingText end = read(check, limit);
+        if (end.getSelectionStart() != n || end.getSelectionEnd() != n
+                || !text.contentEquals(end.getText())) throw uncertain();
     }
 
     private static BridgeException uncertain() {
@@ -86,37 +120,42 @@ final class ImeEditor {
         try {
             boolean direct = nodeValue == null;
             int limit = direct ? DIRECT_LIMIT : Math.min(NODE_LIMIT, nodeValue.length() + 1);
-            String before = read(check, limit).getText().toString();
+            SurroundingText first = read(check, limit);
+            String before = first.getText().toString();
             if (direct ? text.length() >= DIRECT_LIMIT - (append ? before.length() : 0)
                     : !before.equals(nodeValue)) {
                 throw BridgeException.notSent("ime_text_incomplete", "Cannot verify the complete edit.");
+            }
+            // Selecting all of an empty text shows nothing. If the editor does not know
+            // where its text starts either, only the new text can be checked, once written.
+            boolean unknownStart = first.getOffset() == UNKNOWN_OFFSET;
+            boolean unproven = direct && unknownStart && before.isEmpty();
+            int settle = unknownStart ? SETTLE_MS : 0;
+            if (unproven && text.isEmpty()) {
+                throw BridgeException.notSent("ime_text_incomplete", "Cannot verify that the editor is empty.");
             }
             // A short prefix at offset zero does not establish the end. Ask the app to
             // select all and check the actual selection and contents before writing.
             check.check();
             touched = true;
-            connection.selectAll();
-            SurroundingText all = read(check, limit);
-            int n = before.length();
-            if (!before.contentEquals(all.getText()) || Math.min(all.getSelectionStart(), all.getSelectionEnd()) != 0
-                    || Math.max(all.getSelectionStart(), all.getSelectionEnd()) != n) throw uncertain();
-            if (append && n > 0) {
-                check.check();
-                connection.select(n, n);
-                SurroundingText end = read(check, limit);
-                if (end.getSelectionStart() != n || end.getSelectionEnd() != n
-                        || !before.contentEquals(end.getText())) throw uncertain();
-            }
+            selectWhole(before, check, limit, settle);
+            if (append && !before.isEmpty()) moveToEnd(before, check, limit, settle);
             check.check();
             connection.commit(text);
             // Node edits have their own asynchronous verification. A formatter may
             // change the result, which is a delivered edit with value_matches=false.
             if (!direct) return true;
             String expected = append ? before + text : text;
+            SystemClock.sleep(settle);
             SurroundingText after = read(check, limit);
             if (!expected.contentEquals(after.getText())) return false;
             if (after.getSelectionStart() != expected.length() || after.getSelectionEnd() != expected.length()) {
                 throw uncertain();
+            }
+            if (unproven) {
+                check.check();
+                selectWhole(expected, check, limit, settle);
+                moveToEnd(expected, check, limit, settle);
             }
             return true;
         } catch (BridgeException e) {
