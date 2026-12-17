@@ -364,6 +364,68 @@ public class DirectInputTest {
         assertEquals(0, connection.reads);
     }
 
+    @Test @Config(sdk = {33, 35}) public void splitScreenWithAnotherApp() throws Exception {
+        request.put("submit", false);
+        windows(true, false);
+        AccessibilityWindowInfo other = a.window(AccessibilityWindowInfo.TYPE_APPLICATION, "Other",
+                new Rect(0, 0, 320, 150), Node.of("com.example.other", "Canvas", 0, 0, 320, 150));
+        JSONObject result = type();
+        assertEquals(result.toString(), "ime_direct", result.optString("method"));
+        assertTrue(result.getBoolean("value_matches"));
+        assertEquals(TEXT, connection.value);
+
+        connection = new FakeConnection();
+        bind(APP, InputType.TYPE_CLASS_TEXT, SEARCH);
+        shadowOf(other).setActive(true);
+        refused("no_focused_field");
+        shadowOf(other).setActive(false);
+        shadowOf(other).setFocused(true);
+        refused("no_focused_field");
+    }
+
+    @Test public void splitScreenNeedsTheOtherWindowsPackage() throws Exception {
+        // A window whose package cannot be read, then a second window of the editor's app.
+        Node unnamed = Node.of(null, "Canvas", 0, 0, 320, 150);
+        for (Node half : new Node[] {unnamed, Node.of(APP, "Canvas", 0, 0, 320, 150)}) {
+            windows(true, false);
+            a.window(AccessibilityWindowInfo.TYPE_APPLICATION, "Other", new Rect(0, 0, 320, 150), half);
+            refused("no_focused_field");
+        }
+        windows(true, false);
+        a.window(AccessibilityWindowInfo.TYPE_APPLICATION, "Other", new Rect(0, 0, 320, 150), null);
+        refused("no_focused_field");
+        assertEquals(0, connection.reads);
+    }
+
+    @Test public void splitScreenWithAProtectedApp() throws Exception {
+        String[][] cases = {{"com.x8bit.bitwarden", "blocked_app"}, {BridgeService.PACKAGE, "protected_ui"}};
+        for (String[] c : cases) {
+            windows(true, false);
+            a.window(AccessibilityWindowInfo.TYPE_APPLICATION, "Half", new Rect(0, 0, 320, 150),
+                    Node.of(c[0], "Canvas", 0, 0, 320, 150));
+            refused(c[1]);
+        }
+        assertEquals(0, connection.reads);
+    }
+
+    /** The window check trusts the package it reads, also if the screen guard read the windows before it appeared. */
+    @Test public void windowCheckRefusesProtectedAppsItself() throws Exception {
+        String[][] cases = {{"com.x8bit.bitwarden", "blocked_app"}, {BridgeService.PACKAGE, "protected_ui"}};
+        for (String[] c : cases) {
+            AccessibilityWindowInfo half = a.window(AccessibilityWindowInfo.TYPE_APPLICATION, "Half",
+                    new Rect(0, 0, 320, 150), Node.of(c[0], "Canvas", 0, 0, 320, 150));
+            try {
+                ReflectionHelpers.callInstanceMethod(a.service, "otherApp",
+                        ReflectionHelpers.ClassParameter.from(AccessibilityWindowInfo.class, half),
+                        ReflectionHelpers.ClassParameter.from(String.class, APP));
+                fail(c[0] + " was taken for another app");
+            } catch (RuntimeException e) {
+                assertTrue(e.toString(), e.getCause() instanceof BridgeException);
+                assertEquals(c[1], ((BridgeException) e.getCause()).code);
+            }
+        }
+    }
+
     @Test public void guardsPrecedeAnyRead() throws Exception {
         bind(BridgeService.PACKAGE, 1, SEARCH);
         refused("protected_ui");

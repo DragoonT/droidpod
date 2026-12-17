@@ -2842,7 +2842,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
     }
 
-    /** Never use the remembered foreground package as evidence of an input target. */
+    /**
+     * Never use the remembered foreground package as evidence of an input target.
+     *
+     * <p>The editor names its package, not its window. For direct input another app window,
+     * such as the other half of a split screen, is allowed only when it is neither active
+     * nor focused and shows a different package: a second window of the same app, or one
+     * whose package cannot be read, could hold the editor.
+     */
     private boolean editorWindow(ImeEditor e, int windowId, boolean direct) throws BridgeException {
         guardEditor(e);
         if (e.pkg == null || e.pkg.isEmpty() || windowId < 0 || currentEditor != e) return false;
@@ -2856,11 +2863,30 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         || !e.pkg.equals(windowPackage(w)) || (direct && !w.isActive())) return false;
                 found = true;
             } else if (w.isFocused() || (direct && (w.isActive()
-                    || w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION))) {
+                    || (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION
+                    && !otherApp(w, e.pkg))))) {
                 return false;
             }
         }
         return found;
+    }
+
+    /**
+     * True for a window of an app other than {@code pkg}. The screen guard read the windows
+     * a moment earlier, so a protected app or DroidPod itself showing up since is refused
+     * here, with the package this check is about to trust.
+     */
+    private boolean otherApp(AccessibilityWindowInfo w, String pkg) throws BridgeException {
+        String own = windowPackage(w);
+        if (own == null || own.isEmpty() || own.equals(pkg)) return false;
+        if (BridgeService.PACKAGE.equals(own)) {
+            throw BridgeException.guarded("protected_ui",
+                    "DroidPod's own screen cannot be operated or captured remotely.");
+        }
+        if (Prefs.sensitiveGuardEnabled(this) && Prefs.sensitiveApps(this).covers(own)) {
+            throw BridgeException.blockedApp(own);
+        }
+        return true;
     }
 
     private void checkEditor(ImeEditor e, int windowId, AccessibilityNodeInfo target, long deadline, boolean submitting)
