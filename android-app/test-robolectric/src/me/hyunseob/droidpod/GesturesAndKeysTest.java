@@ -10,10 +10,12 @@ import android.graphics.Rect;
 import android.os.SystemClock;
 import android.text.InputType;
 import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.SurroundingText;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -21,6 +23,7 @@ import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
@@ -555,13 +558,400 @@ public class GesturesAndKeysTest {
         }
     }
 
-    @Test @Config(sdk = 32) public void pressKeyUnsupportedBeforeAndroid13() throws Exception {
-        a.app("Editor", Node.of(APP, "View", 0, 0, 320, 470));
+    /**
+     * A focused field sealed the way one from another app arrives, holding text and a cursor or
+     * selection. Every ACTION_SET_TEXT the service performs is recorded as "text@start:end".
+     */
+    private Node sealedField(String text, int selectionStart, int selectionEnd, List<String> writes) {
+        Node field = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text(text);
+        if (selectionStart >= 0) field.info.setTextSelection(selectionStart, selectionEnd);
+        shadowOf(field.info).setOnPerformActionListener((action, args) -> {
+            if (action != AccessibilityNodeInfo.ACTION_SET_TEXT) return false;
+            writes.add(args.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE)
+                    + "@" + args.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT)
+                    + ":" + args.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT));
+            return true;
+        });
+        ReflectionHelpers.callInstanceMethod(field.info, "setSealed",
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        return field;
+    }
+
+    private JSONObject backspaceIn(Node field, int repeat) throws Exception {
+        a.clear().app("Editor", field);
+        return rpc.dispatch("key", new JSONObject()
+                .put("key", "backspace").put("repeat", repeat).put("return_tree", false),
+                SystemClock.uptimeMillis() + 5000, "test", 0);
+    }
+
+    private static void setSealed(AccessibilityNodeInfo info, boolean sealed) {
+        ReflectionHelpers.callInstanceMethod(info, "setSealed",
+                ReflectionHelpers.ClassParameter.from(boolean.class, sealed));
+    }
+
+    /**
+     * A field that behaves like a stock EditText: ACTION_SET_TEXT replaces the text but puts
+     * the cursor at the end, ignoring the selection in the bundle, and ACTION_SET_SELECTION is
+     * the only way to move it. Every action is recorded as "set_text:<text>" or "select:s:e".
+     */
+    private Node standardEditText(String text, int selectionStart, int selectionEnd,
+            List<String> actions, boolean acceptSelection) {
+        Node field = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text(text);
+        field.info.setTextSelection(selectionStart, selectionEnd);
+        shadowOf(field.info).setOnPerformActionListener((action, args) -> {
+            if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
+                String next = String.valueOf(args.getCharSequence(
+                        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE));
+                actions.add("set_text:" + next);
+                setSealed(field.info, false);
+                field.info.setText(next);
+                field.info.setTextSelection(next.length(), next.length());
+                setSealed(field.info, true);
+                return true;
+            }
+            if (action == AccessibilityNodeInfo.ACTION_SET_SELECTION) {
+                int start = args.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, -1);
+                int end = args.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, -1);
+                actions.add("select:" + start + ":" + end);
+                if (!acceptSelection) return false;
+                setSealed(field.info, false);
+                field.info.setTextSelection(start, end);
+                setSealed(field.info, true);
+                return true;
+            }
+            return false;
+        });
+        setSealed(field.info, true);
+        return field;
+    }
+
+    @Test @Config(sdk = 32) public void pressKeyBackspaceRewritesTheFocusedTextBelowAndroid13() throws Exception {
+        List<String> writes = new ArrayList<>();
+
+        // Two presses remove the two code points before the cursor, not the end of the text.
+        JSONObject twice = backspaceIn(sealedField("hello", 2, 2, writes), 2);
+        assertEquals(twice.toString(), "sent", twice.getString("outcome"));
+        assertEquals("set_text", twice.getString("method"));
+        assertEquals(2, twice.getInt("sent_count"));
+        assertEquals("llo@0:0", writes.get(0));
+
+        // A selection goes first, and the cursor stays where the deletion ended.
+        JSONObject selected = backspaceIn(sealedField("hello world", 6, 11, writes), 1);
+        assertEquals(selected.toString(), "sent", selected.getString("outcome"));
+        assertEquals("hello @6:6", writes.get(1));
+        assertEquals(5, selected.getInt("sent_count"));
+
+        // Further presses continue before the selection.
+        backspaceIn(sealedField("hello world", 6, 11, writes), 2);
+        assertEquals("hello@5:5", writes.get(2));
+
+        // One press takes one code point, so an emoji goes whole.
+        JSONObject emoji = backspaceIn(sealedField("a\uD83D\uDC4B", 3, 3, writes), 1);
+        assertEquals("a@1:1", writes.get(3));
+        assertEquals(1, emoji.getInt("sent_count"));
+
+        // Nothing before the cursor: the field is left alone rather than rewritten.
+        JSONObject atStart = backspaceIn(sealedField("abc", 0, 0, writes), 1);
+        assertEquals(atStart.toString(), "sent", atStart.getString("outcome"));
+        assertEquals(0, atStart.getInt("sent_count"));
+        assertEquals(4, writes.size());
+    }
+
+    @Test @Config(sdk = 32) public void pressKeyBackspaceRefusesPasswordsAndIgnoresHintTextBelowAndroid13() throws Exception {
+        List<String> writes = new ArrayList<>();
+        Node password = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().password().text("hunter2");
+        shadowOf(password.info).setOnPerformActionListener((action, args) -> {
+            if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) writes.add("password");
+            return false;
+        });
+        ReflectionHelpers.callInstanceMethod(password.info, "setSealed",
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        JSONObject refused = backspaceIn(password, 1);
+        assertEquals(refused.toString(), "not_sent", refused.getString("outcome"));
+        assertEquals("ime_password", refused.getString("error_code"));
+        assertTrue(writes.isEmpty());
+
+        // A field showing its hint holds no text: backspace must not delete the placeholder.
+        Node hinted = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus()
+                .text("Search").hint("Search").showingHint();
+        hinted.info.setTextSelection(6, 6);
+        shadowOf(hinted.info).setOnPerformActionListener((action, args) -> {
+            if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) writes.add("hint");
+            return false;
+        });
+        ReflectionHelpers.callInstanceMethod(hinted.info, "setSealed",
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        JSONObject hintOnly = backspaceIn(hinted, 1);
+        assertEquals(hintOnly.toString(), "sent", hintOnly.getString("outcome"));
+        assertEquals(0, hintOnly.getInt("sent_count"));
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test @Config(sdk = 32) public void pressKeyBackspaceRejectsAnUnknownSelectionOnNonEmptyText() throws Exception {
+        List<String> writes = new ArrayList<>();
+        // No usable selection (-1/-1, or past the end): writing would guess where the cursor is.
+        int[][] badSelections = {{-1, -1}, {2, 9}, {-1, 2}};
+        for (int[] selection : badSelections) {
+            Node field = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("abcd");
+            field.info.setTextSelection(selection[0], selection[1]);
+            shadowOf(field.info).setOnPerformActionListener((action, args) -> {
+                if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) writes.add("set_text");
+                return true;
+            });
+            setSealed(field.info, true);
+            JSONObject res = backspaceIn(field, 1);
+            assertEquals(Arrays.toString(selection) + " " + res, "not_sent", res.getString("outcome"));
+            assertEquals("unknown_selection", res.getString("error_code"));
+            assertTrue(writes.isEmpty());
+            assertEquals("abcd", field.info.getText().toString());
+        }
+
+        // An empty field has nothing to delete, whichever way a missing cursor is read.
+        Node empty = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("");
+        empty.info.setTextSelection(-1, -1);
+        shadowOf(empty.info).setOnPerformActionListener((action, args) -> {
+            if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) writes.add("empty");
+            return true;
+        });
+        setSealed(empty.info, true);
+        JSONObject none = backspaceIn(empty, 1);
+        assertEquals(none.toString(), "sent", none.getString("outcome"));
+        assertEquals(0, none.getInt("sent_count"));
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test @Config(sdk = 32) public void pressKeyBackspaceOnAStandardEditTextDeletesTwiceAtTheCursor() throws Exception {
+        List<String> actions = new ArrayList<>();
+        Node field = standardEditText("abcd", 2, 2, actions, true);
+
+        // ab|cd -> a|cd: the stock EditText leaves the cursor at the end, so it is moved back.
+        JSONObject first = backspaceIn(field, 1);
+        assertEquals(first.toString(), "sent", first.getString("outcome"));
+        assertEquals(1, first.getInt("sent_count"));
+        assertTrue(first.getBoolean("caret_restored"));
+        assertEquals("acd", field.info.getText().toString());
+        assertEquals(1, field.info.getTextSelectionStart());
+        assertEquals(1, field.info.getTextSelectionEnd());
+
+        // a|cd -> |cd: a second call deletes the character before the restored cursor.
+        JSONObject second = backspaceIn(field, 1);
+        assertEquals(second.toString(), "sent", second.getString("outcome"));
+        assertEquals(1, second.getInt("sent_count"));
+        assertTrue(second.getBoolean("caret_restored"));
+        assertEquals("cd", field.info.getText().toString());
+        assertEquals(0, field.info.getTextSelectionStart());
+        assertEquals(0, field.info.getTextSelectionEnd());
+        assertEquals(Arrays.asList("set_text:acd", "select:1:1", "set_text:cd", "select:0:0"), actions);
+    }
+
+    @Test @Config(sdk = 32) public void pressKeyBackspaceSaysWhenTheCaretCouldNotBeRestored() throws Exception {
+        List<String> actions = new ArrayList<>();
+        Node field = standardEditText("abcd", 2, 2, actions, false);
+        JSONObject res = backspaceIn(field, 1);
+        // The text changed, so the call is sent; only the cursor is unverified.
+        assertEquals(res.toString(), "sent", res.getString("outcome"));
+        assertEquals(1, res.getInt("sent_count"));
+        assertFalse(res.getBoolean("caret_restored"));
+        assertTrue(res.getString("hint").contains("Inspect the field"));
+        assertEquals("acd", field.info.getText().toString());
+        assertEquals(3, field.info.getTextSelectionStart());
+        assertEquals(Arrays.asList("set_text:acd", "select:1:1"), actions);
+    }
+
+    @Test @Config(sdk = 32) public void pressKeyRevalidatesTheFieldBeforeDispatch() throws Exception {
+        // Focus left the field while the screen was snapshotted: nothing may be written.
+        Node field = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("abcd");
+        field.info.setTextSelection(2, 2);
+        List<String> actions = new ArrayList<>();
+        shadowOf(field.info).setOnPerformActionListener((action, args) -> {
+            if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) actions.add("set_text");
+            return true;
+        });
+        setSealed(field.info, true);
+        PreDispatchChangeService unfocus = Robolectric.buildService(PreDispatchChangeService.class).create().get();
+        unfocus.changeOnFirstSnapshot(field.info, true, null, -1, -1);
+        JSONObject lost = keyWithService(unfocus, field, new JSONObject()
+                .put("key", "backspace").put("return_tree", false));
+        assertTrue(unfocus.fired());
+        assertEquals(lost.toString(), "not_sent", lost.getString("outcome"));
+        assertEquals("field_changed", lost.getString("error_code"));
+        assertTrue(actions.isEmpty());
+        assertEquals("abcd", field.info.getText().toString());
+
+        // The text or the selection changed while the snapshot was being taken: keep the newer edit.
+        Object[][] changes = {{"abXcd", 2, 2}, {"abcd", 3, 3}};
+        for (Object[] change : changes) {
+            Node edited = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("abcd");
+            edited.info.setTextSelection(2, 2);
+            List<String> writes = new ArrayList<>();
+            shadowOf(edited.info).setOnPerformActionListener((action, args) -> {
+                if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) writes.add("set_text");
+                return true;
+            });
+            setSealed(edited.info, true);
+            PreDispatchChangeService changed = Robolectric.buildService(PreDispatchChangeService.class).create().get();
+            changed.changeOnFirstSnapshot(edited.info, false, (String) change[0], (int) change[1], (int) change[2]);
+            JSONObject res = keyWithService(changed, edited, new JSONObject()
+                    .put("key", "backspace").put("return_tree", false));
+            assertEquals(res.toString(), "not_sent", res.getString("outcome"));
+            assertEquals("field_changed", res.getString("error_code"));
+            assertTrue(writes.isEmpty());
+            assertEquals(change[0], edited.info.getText().toString());
+        }
+
+        // enter is revalidated the same way: no submit after the field lost focus.
+        Node submitField = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("order-42");
+        submitField.info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER);
+        int[] enters = {0};
+        shadowOf(submitField.info).setOnPerformActionListener((action, args) -> {
+            if (action == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId()) {
+                enters[0]++;
+                return true;
+            }
+            return false;
+        });
+        setSealed(submitField.info, true);
+        PreDispatchChangeService enterUnfocus = Robolectric.buildService(PreDispatchChangeService.class).create().get();
+        enterUnfocus.changeOnFirstSnapshot(submitField.info, true, null, -1, -1);
+        JSONObject noSubmit = keyWithService(enterUnfocus, submitField, new JSONObject()
+                .put("key", "enter").put("return_tree", false));
+        assertEquals(noSubmit.toString(), "not_sent", noSubmit.getString("outcome"));
+        assertEquals("field_changed", noSubmit.getString("error_code"));
+        assertEquals(0, enters[0]);
+    }
+
+    @Test @Config(sdk = 32) public void pressKeyBackspaceRefusesPastTheDeadline() throws Exception {
+        List<String> writes = new ArrayList<>();
+        Node field = sealedField("abcd", 2, 2, writes);
+        a.clear().app("Editor", field);
+        JSONObject res = rpc.dispatch("key", new JSONObject()
+                .put("key", "backspace").put("return_tree", false),
+                SystemClock.uptimeMillis() - 1, "test", 0);
+        assertEquals(res.toString(), "not_sent", res.getString("outcome"));
+        assertEquals("deadline_exceeded", res.getString("error_code"));
+        assertTrue(writes.isEmpty());
+    }
+
+    @Test @Config(sdk = 32) public void pressKeyEnterUsesTheFieldsOwnImeActionBelowAndroid13() throws Exception {
+        int[] enters = {0};
+        Node field = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("order-42");
+        field.info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER);
+        shadowOf(field.info).setOnPerformActionListener((action, args) -> {
+            if (action != AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId()) return false;
+            enters[0]++;
+            return true;
+        });
+        ReflectionHelpers.callInstanceMethod(field.info, "setSealed",
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        a.clear().app("Browser", field);
+
+        JSONObject ok = rpc.dispatch("key", new JSONObject()
+                .put("key", "enter").put("return_tree", false),
+                SystemClock.uptimeMillis() + 5000, "test", 0);
+        assertEquals(ok.toString(), "sent", ok.getString("outcome"));
+        assertEquals("ime_enter", ok.getString("method"));
+        assertEquals(1, ok.getInt("sent_count"));
+        assertEquals(1, enters[0]);
+
+        // One press, one submit: a repeated enter is refused before anything is sent again.
+        JSONObject repeated = rpc.dispatch("key", new JSONObject()
+                .put("key", "enter").put("repeat", 2).put("return_tree", false),
+                SystemClock.uptimeMillis() + 5000, "test", 0);
+        assertEquals(repeated.toString(), "invalid_args", repeated.getString("error_code"));
+        assertEquals(1, enters[0]);
+
+        // A field without the action has nothing an enter could do.
+        Node plain = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("order-42");
+        ReflectionHelpers.callInstanceMethod(plain.info, "setSealed",
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        a.clear().app("Browser", plain);
+        JSONObject none = rpc.dispatch("key", new JSONObject()
+                .put("key", "enter").put("return_tree", false),
+                SystemClock.uptimeMillis() + 5000, "test", 0);
+        assertEquals(none.toString(), "not_sent", none.getString("outcome"));
+        assertEquals("no_ime_action", none.getString("error_code"));
+    }
+
+    @Test @Config(sdk = 30) public void pressKeyEnterUsesTheImeActionOnApi30() throws Exception {
+        Node field = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("order-42");
+        field.info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER);
+        shadowOf(field.info).setOnPerformActionListener((action, args) ->
+                action == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+        ReflectionHelpers.callInstanceMethod(field.info, "setSealed",
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        a.app("Browser", field);
         JSONObject res = rpc.dispatch("key", new JSONObject()
                 .put("key", "enter").put("return_tree", false),
                 SystemClock.uptimeMillis() + 5000, "test", 0);
-        assertEquals("not_sent", res.getString("outcome"));
+        assertEquals(res.toString(), "sent", res.getString("outcome"));
+        assertEquals("ime_enter", res.getString("method"));
+    }
+
+    @Test @Config(sdk = 29) public void pressKeyEnterNeedsAndroidElevenBelowAndroid13() throws Exception {
+        Node field = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("order-42");
+        ReflectionHelpers.callInstanceMethod(field.info, "setSealed",
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        a.app("Browser", field);
+        JSONObject res = rpc.dispatch("key", new JSONObject()
+                .put("key", "enter").put("return_tree", false),
+                SystemClock.uptimeMillis() + 5000, "test", 0);
+        assertEquals(res.toString(), "not_sent", res.getString("outcome"));
         assertEquals("unsupported", res.getString("error_code"));
+    }
+
+    @Test @Config(sdk = 32) public void pressKeyOtherKeysStillNeedAndroid13() throws Exception {
+        Node field = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("order-42");
+        ReflectionHelpers.callInstanceMethod(field.info, "setSealed",
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        a.app("Browser", field);
+        for (String k : new String[] {"tab", "delete", "select_all", "dpad_center"}) {
+            JSONObject res = rpc.dispatch("key", new JSONObject()
+                    .put("key", k).put("return_tree", false),
+                    SystemClock.uptimeMillis() + 5000, "test", 0);
+            assertEquals(k + " " + res, "not_sent", res.getString("outcome"));
+            assertEquals(k, "unsupported", res.getString("error_code"));
+        }
+    }
+
+    @Test @Config(sdk = 32) public void typeReachesTheOneFocusedFieldOnScreen() throws Exception {
+        Node field = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("old");
+        shadowOf(field.info).setOnPerformActionListener((action, args) -> {
+            if (action != AccessibilityNodeInfo.ACTION_SET_TEXT) return false;
+            // The app applies the text to its own view; stand in for it on the sealed node.
+            ReflectionHelpers.callInstanceMethod(field.info, "setSealed",
+                    ReflectionHelpers.ClassParameter.from(boolean.class, false));
+            field.text(args.getCharSequence(
+                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE).toString());
+            ReflectionHelpers.callInstanceMethod(field.info, "setSealed",
+                    ReflectionHelpers.ClassParameter.from(boolean.class, true));
+            return true;
+        });
+        ReflectionHelpers.callInstanceMethod(field.info, "setSealed",
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+        a.app("Editor", field);
+        JSONObject typed = rpc.dispatch("type", new JSONObject()
+                .put("text", "new").put("return_tree", false),
+                SystemClock.uptimeMillis() + 5000, "test", 0);
+        assertEquals(typed.toString(), "sent", typed.getString("outcome"));
+        assertEquals("set_text", typed.getString("method"));
+        assertEquals("new", typed.getString("value"));
+    }
+
+    @Test @Config(sdk = 32) public void theOneFocusedFieldOnScreenStandsInForMissingInputFocus() throws Exception {
+        Node one = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("abc");
+        a.clear().app("Editor", one);
+        assertEquals(one.info, ReflectionHelpers.callInstanceMethod(a.service, "singleFocusedField"));
+
+        // Two focused fields: which one a key would reach is unknown, so neither is picked.
+        Node first = Node.of(APP, "EditText", 0, 0, 320, 100).edit().focus().text("one");
+        Node second = Node.of(APP, "EditText", 0, 120, 320, 220).edit().focus().text("two");
+        a.clear().app("Form", Node.of(APP, "FrameLayout", 0, 0, 320, 470).add(first, second));
+        assertNull(ReflectionHelpers.callInstanceMethod(a.service, "singleFocusedField"));
+
+        // An unfocused field is not a fallback for anything.
+        Node unfocused = Node.of(APP, "EditText", 0, 0, 320, 100).edit().text("idle");
+        a.clear().app("Editor", unfocused);
+        assertNull(ReflectionHelpers.callInstanceMethod(a.service, "singleFocusedField"));
     }
 
     @Test @Config(sdk = 33) public void globalActionsQuickSettingsAndDismissNotifications() throws Exception {
@@ -586,5 +976,54 @@ public class GesturesAndKeysTest {
                 SystemClock.uptimeMillis() + 5000, "test", 0);
         assertEquals("not_sent", dismiss.getString("outcome"));
         assertEquals("unsupported", dismiss.getString("error_code"));
+    }
+
+    /** Runs phone_key on a service whose first snapshot() changes the field, as an app could before dispatch. */
+    private JSONObject keyWithService(PhoneAccessibilityService svc, Node field, JSONObject params)
+            throws Exception {
+        A11y scratch = new A11y();
+        scratch.app("Editor", field);
+        shadowOf(svc).setWindows(scratch.service.getWindows());
+        shadowOf(svc).setRootInActiveWindow(scratch.service.getRootInActiveWindow());
+        PhoneAccessibilityService.instance = svc;
+        return new RpcDispatcher(svc).dispatch("key", params,
+                SystemClock.uptimeMillis() + 5000, "test", 0);
+    }
+
+    public static final class PreDispatchChangeService extends PhoneAccessibilityService {
+        private AccessibilityNodeInfo target;
+        private boolean unfocus;
+        private String newText;
+        private int newSelectionStart = -1;
+        private int newSelectionEnd = -1;
+        private boolean fired;
+
+        void changeOnFirstSnapshot(AccessibilityNodeInfo target, boolean unfocus,
+                String newText, int newSelectionStart, int newSelectionEnd) {
+            this.target = target;
+            this.unfocus = unfocus;
+            this.newText = newText;
+            this.newSelectionStart = newSelectionStart;
+            this.newSelectionEnd = newSelectionEnd;
+        }
+
+        boolean fired() { return fired; }
+
+        @Override public Snapshot snapshot() {
+            Snapshot s = super.snapshot();
+            if (!fired && target != null) {
+                fired = true;
+                setSealed(target, false);
+                if (unfocus) target.setFocused(false);
+                if (newText != null) {
+                    target.setText(newText);
+                    if (newSelectionStart >= 0) {
+                        target.setTextSelection(newSelectionStart, newSelectionEnd);
+                    }
+                }
+                setSealed(target, true);
+            }
+            return s;
+        }
     }
 }
