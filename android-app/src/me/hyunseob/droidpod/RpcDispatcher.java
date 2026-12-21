@@ -102,6 +102,18 @@ final class RpcDispatcher {
      * can tell "nothing happened" from "something may have happened".
      */
     JSONObject dispatch(String action, JSONObject p, long deadline, String callerName, long leaseTtlMs) {
+        if (InputPauseGuard.attached() || !MUTATING.contains(action)) {
+            return dispatchOnce(action, p, deadline, callerName, leaseTtlMs);
+        }
+        InputPauseGuard.begin(ctx);
+        try {
+            return dispatchOnce(action, p, deadline, callerName, leaseTtlMs);
+        } finally {
+            InputPauseGuard.end();
+        }
+    }
+
+    private JSONObject dispatchOnce(String action, JSONObject p, long deadline, String callerName, long leaseTtlMs) {
         boolean mutating = MUTATING.contains(action);
         // phone_files list/get stay behind phone:control (MUTATING contract), but read
         // files without touching the screen so they never block screen inputs or evict
@@ -118,7 +130,7 @@ final class RpcDispatcher {
         // tsfunnel already refuses everything while paused; this holds even if
         // the two ever disagree. Only the consent page's code lookup passes,
         // and tsfunnel does not approve anything while paused either.
-        if (Prefs.isPaused(ctx) && !"pairing_code".equals(action)) {
+        if (InputPauseGuard.blocked(ctx) && !"pairing_code".equals(action)) {
             PhoneAccessibilityService.clearScreenshotsNow();
             FileTransferStore.shared().clear();
             return BridgeException.guarded("paused", "DroidPod is paused on the phone.").toJson(true);
@@ -737,6 +749,7 @@ final class RpcDispatcher {
         PhoneAccessibilityService.Snapshot before = ax != null ? ax.snapshot() : null;
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         try {
+            InputPauseGuard.beforeInput(ctx);
             ctx.startActivity(launch);
         } catch (RuntimeException e) {
             throw BridgeException.notSent("launch_failed", String.valueOf(e.getMessage()));
@@ -819,6 +832,7 @@ final class RpcDispatcher {
         PhoneAccessibilityService ax = PhoneAccessibilityService.instance;
         PhoneAccessibilityService.Snapshot before = ax != null ? ax.snapshot() : null;
         try {
+            InputPauseGuard.beforeInput(ctx);
             ctx.startActivity(view);
         } catch (ActivityNotFoundException e) {
             throw BridgeException.notSent("no_handler", "No app on the phone opens " + scheme + ": links.");
