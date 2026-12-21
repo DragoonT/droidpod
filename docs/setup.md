@@ -4,7 +4,7 @@
 
 ## Quick start
 
-You need an ARM phone (64-bit `arm64-v8a` or 32-bit `armeabi-v7a`) running Android 9 or newer
+You need an Android 9+ device (`arm64-v8a`, `armeabi-v7a` or `x86_64`)
 and a free [Tailscale](https://tailscale.com) account.
 A spare phone is strongly recommended; see [Security and privacy](security.md).
 
@@ -12,9 +12,13 @@ A spare phone is strongly recommended; see [Security and privacy](security.md).
 
 > **Upgrading from v0.5.0?** Install v0.6.0 or later for security fixes.
 
-Download `droidpod-<version>.apk` (64-bit ARM, `arm64-v8a`, for most phones) or
-`droidpod-<version>-armeabi-v7a.apk` (32-bit ARM) from [Releases](https://github.com/HyunSeob/droidpod/releases)
-(check it against `SHA256SUMS.txt`), or [build it yourself](development.md#build-from-source), and install it.
+Choose the APK for your Android system from [Releases](https://github.com/HyunSeob/droidpod/releases).
+
+- 64-bit ARM (`arm64-v8a`, most phones) — `droidpod-<version>.apk`
+- 32-bit ARM (`armeabi-v7a`) — `droidpod-<version>-armeabi-v7a.apk`
+- 64-bit x86 (`x86_64`, including Android emulators) — `droidpod-<version>-x86_64.apk`
+
+Check the file against `SHA256SUMS.txt` before installing it, or [build it yourself](development.md#build-from-source).
 Android will ask you to allow installs from your browser or file manager.
 
 ### 2. Allow restricted settings (Android 13+)
@@ -266,9 +270,8 @@ Things to expect elsewhere:
 - **Opening a lock screen that needs no PIN.** MIUI / HyperOS and others can keep apps from showing over the
   lock screen. DroidPod then swipes up instead, unless something covers the lock screen (a call, an alarm)
   or a protected app was in use when the phone locked. If neither works, the tools answer `device_locked`.
-- **CPU architectures.** Releases include both `arm64-v8a` (`droidpod-<version>.apk`) and
-  32-bit ARM `armeabi-v7a` (`droidpod-<version>-armeabi-v7a.apk`) APKs. The build script does not
-  support x86 or x86_64.
+- **CPU architectures.** Use the [matching APK](#1-install-the-apk) for the Android system image.
+  There is no 32-bit x86 build.
 - **Older Android.** The minimum is Android 9. On Android 10 and older, screenshots work only after you tap
   **Enable screenshots** in the app. `phone_key` and reading a field's IME action need Android 13.
 
