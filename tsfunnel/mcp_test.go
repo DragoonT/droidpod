@@ -16,12 +16,13 @@ import (
 )
 
 type bridgeRequest struct {
-	Action     string         `json:"action"`
-	Params     map[string]any `json:"params"`
-	DeadlineMs int            `json:"deadline_ms"`
-	CallerName string         `json:"caller_name,omitempty"`
-	CallerID   string         `json:"caller_id,omitempty"`
-	LeaseTTLMs int64          `json:"lease_ttl_ms,omitempty"`
+	ScriptEpoch *int64         `json:"script_epoch,omitempty"`
+	Action      string         `json:"action"`
+	Params      map[string]any `json:"params"`
+	DeadlineMs  int            `json:"deadline_ms"`
+	CallerName  string         `json:"caller_name,omitempty"`
+	CallerID    string         `json:"caller_id,omitempty"`
+	LeaseTTLMs  int64          `json:"lease_ttl_ms,omitempty"`
 }
 
 // linkedBridge serves h as the phone bridge behind the local link, the way

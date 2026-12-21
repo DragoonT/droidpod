@@ -128,6 +128,9 @@ func (a *App) callPhoneRPCBudget(ctx context.Context, action string, params map[
 		"params":      params,
 		"deadline_ms": budgetMs,
 	}
+	if epoch, ok := ctx.Value(scriptEpochKey{}).(int64); ok {
+		reqBody["script_epoch"] = epoch
+	}
 	if caller.ClientID != "" {
 		reqBody["caller_name"] = caller.displayName()
 		reqBody["caller_id"] = caller.ClientID

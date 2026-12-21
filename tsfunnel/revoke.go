@@ -9,6 +9,9 @@ import (
 // with when the owner taps Revoke All, or Revoke on its client.
 var errAccessRevoked = errors.New("access was revoked on the phone")
 
+type scriptEpochKey struct{}
+
+var errScriptPaused = errors.New(pausedMessage)
 var errOwnerStop = errors.New("the owner stopped running scripts on the phone")
 
 type activeRun struct {
@@ -31,6 +34,12 @@ func (a *App) trackScript(ctx context.Context, clientID string) (context.Context
 func (a *App) trackOperation(ctx context.Context, clientID string, script bool) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	a.runsMu.Lock()
+	if script {
+		ctx = context.WithValue(ctx, scriptEpochKey{}, a.pauseEpoch.Load())
+		if a.isPaused() {
+			cancel(errScriptPaused)
+		}
+	}
 	a.runSeq++
 	id := a.runSeq
 	a.runs[id] = activeRun{script: script, clientID: clientID, cancel: cancel}
@@ -52,9 +61,13 @@ func (a *App) cancelRuns(clientID string) int {
 func (a *App) cancelRunsWithCause(clientID string, cause error) int {
 	a.runsMu.Lock()
 	defer a.runsMu.Unlock()
+	return a.cancelRunsLocked(clientID, cause)
+}
+
+func (a *App) cancelRunsLocked(clientID string, cause error) int {
 	n := 0
 	for _, r := range a.runs {
-		if cause == errOwnerStop && !r.script {
+		if (cause == errOwnerStop || cause == errScriptPaused) && !r.script {
 			continue
 		}
 		if clientID == "" || r.clientID == clientID {

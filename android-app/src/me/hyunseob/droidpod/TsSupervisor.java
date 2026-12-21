@@ -91,7 +91,9 @@ final class TsSupervisor {
                     env.put("LOCAL_CONTROL_ADDR", "127.0.0.1:" + BridgeService.LOCAL_CONTROL_PORT);
                     env.put("TS_MODE", mode);
                     // The kill switch has to hold across every restart of the child.
-                    if (Prefs.isPaused(svc)) env.put("DROIDPOD_PAUSED", "1");
+                    InputPauseGuard pause = InputPauseGuard.capture(svc);
+                    env.put("DROIDPOD_PAUSE_EPOCH", Long.toString(pause.epoch));
+                    if (pause.pausedAtArrival) env.put("DROIDPOD_PAUSED", "1");
                     else env.remove("DROIDPOD_PAUSED");
                     env.put("HOME", svc.getFilesDir().getAbsolutePath());
                     env.put("TMPDIR", svc.getCacheDir().getAbsolutePath());

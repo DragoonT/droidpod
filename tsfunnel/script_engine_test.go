@@ -1174,3 +1174,31 @@ func TestScriptSelectorFiltersAndClickTargetAlias(t *testing.T) {
 		t.Fatalf("%d invalid script calls reached bridge", len(seen)-beforeBad)
 	}
 }
+
+func TestScriptCannotOutliveBriefPause(t *testing.T) {
+	for _, coalesced := range []bool{false, true} {
+		var app *App
+		app, b := newScriptApp(t, func(req bridgeRequest) any {
+			if req.ScriptEpoch == nil || *req.ScriptEpoch != app.pauseEpoch.Load() {
+				t.Errorf("missing or stale epoch on %s", req.Action)
+			}
+			if req.Action == "status" {
+				if coalesced {
+					epoch := int64(1)
+					app.syncPause(false, &epoch)
+				} else {
+					app.setPaused(true)
+					app.setPaused(false)
+				}
+			}
+			return nil
+		})
+		out := runTestScript(t, app, fullCaller, `status(); click("OK");`, nil)
+		if out["error_code"] != "paused" || b.count("click") != 0 {
+			t.Fatalf("coalesced=%v: %v, clicks=%d", coalesced, out, b.count("click"))
+		}
+		if out := runTestScript(t, app, fullCaller, `click("OK");`, nil); out["ok"] != true {
+			t.Fatal(out)
+		}
+	}
+}

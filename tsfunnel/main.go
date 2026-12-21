@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,7 +105,8 @@ type App struct {
 
 	// paused is the kill switch set from the Android app: while it is on,
 	// /mcp, new authorizations and token requests are all refused.
-	paused atomic.Bool
+	paused     atomic.Bool
+	pauseEpoch atomic.Int64
 
 	webhooks *webhookSender
 	lease    *screenLease
@@ -429,6 +431,8 @@ func main() {
 	app := newApp(stateDir, localRPC, localSecret)
 	// The app passes the persisted kill-switch state, so a restart of this
 	// process never silently resumes a paused server.
+	epoch, _ := strconv.ParseInt(os.Getenv("DROIDPOD_PAUSE_EPOCH"), 10, 64)
+	app.pauseEpoch.Store(epoch)
 	app.setPaused(os.Getenv("DROIDPOD_PAUSED") == "1")
 
 	// Started before the tailnet login, which can block for hours: the app

@@ -288,6 +288,8 @@ func (s *scriptRun) stopForContext(call string) {
 		s.stop("revoked", errAccessRevoked.Error(), call)
 	} else if scriptsOffContext(s.parent) {
 		s.stop("script_policy_blocked", "scripting is switched off on this phone", call)
+	} else if errors.Is(context.Cause(s.parent), errScriptPaused) {
+		s.stop("paused", pausedMessage, call)
 	} else if errors.Is(context.Cause(s.parent), errOwnerStop) {
 		s.stop("script_interrupted", errOwnerStop.Error(), call)
 	} else if s.parent.Err() != nil {

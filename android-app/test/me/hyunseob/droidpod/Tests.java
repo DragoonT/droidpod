@@ -13,6 +13,7 @@ public final class Tests {
         RulesTest.run();
         UpdateRulesTest.run();
         MainUiTest.run();
+        VolumePauseTest.run();
         SelectorTest.run();
         ListMergeTest.run();
         FileRulesTest.run();

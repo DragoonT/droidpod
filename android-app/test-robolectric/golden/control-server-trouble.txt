@@ -51,4 +51,4 @@
   state ownerSessionCount: 0 -> -1
   state connectedClients: [c1|Claude|1765500000] -> []
   sent to tsfunnel: GET /control/status
-  sent to tsfunnel: POST /control/pause {"paused":false}
+  sent to tsfunnel: POST /control/pause {"paused":false,"pause_epoch":0}
