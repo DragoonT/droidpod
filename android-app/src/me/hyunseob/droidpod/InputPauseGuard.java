@@ -11,8 +11,8 @@ import android.content.SharedPreferences;
 final class InputPauseGuard {
     private static final String EPOCH = "input_pause_epoch";
     private static final ThreadLocal<InputPauseGuard> current = new ThreadLocal<>();
-    private final long epoch;
-    private final boolean pausedAtArrival;
+    final long epoch;
+    final boolean pausedAtArrival;
     private boolean attempted;
 
     private InputPauseGuard(Context ctx) {
@@ -33,7 +33,7 @@ final class InputPauseGuard {
     }
 
     // Read the epoch and pause bit as one state, even across an immediate resume.
-    private static synchronized InputPauseGuard capture(Context ctx) {
+    static synchronized InputPauseGuard capture(Context ctx) {
         return new InputPauseGuard(ctx);
     }
 
@@ -62,10 +62,20 @@ final class InputPauseGuard {
         current.remove();
     }
 
+    static InputPauseGuard request(Context ctx) {
+        InputPauseGuard guard = current.get();
+        return guard != null ? guard : capture(ctx);
+    }
+
+    boolean stale(Context ctx) {
+        synchronized (InputPauseGuard.class) {
+            return pausedAtArrival || epoch != prefs(ctx).getLong(EPOCH, 0) || Prefs.isPaused(ctx);
+        }
+    }
+
     static boolean blocked(Context ctx) {
         InputPauseGuard request = current.get();
-        return Prefs.isPaused(ctx) || (request != null
-                && (request.pausedAtArrival || request.epoch != prefs(ctx).getLong(EPOCH, 0)));
+        return request == null ? Prefs.isPaused(ctx) : request.stale(ctx);
     }
 
     static void beforeInput(Context ctx) throws BridgeException {

@@ -193,6 +193,7 @@ final class ImeEditor {
         input.check();
         try {
             connection.sendKey(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, keyCode, 0));
+            input.check();
             connection.sendKey(new KeyEvent(t, t, KeyEvent.ACTION_UP, keyCode, 0));
         } catch (RuntimeException e) {
             throw uncertain();

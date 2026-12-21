@@ -2614,6 +2614,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
         AtomicReference<Gesture> result = new AtomicReference<>(Gesture.TIMEOUT);
         AtomicReference<BridgeException> abortError = new AtomicReference<>();
         cursorPress(x1, y1, holdMs);
+        InputPauseGuard request = InputPauseGuard.request(this);
+        InputPauseGuard.beforeInput(this);
         boolean dispatched = dispatchGesture(holdGd, new GestureResultCallback() {
             @Override
             public void onCompleted(GestureDescription gestureDescription) {
@@ -2648,6 +2650,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         .addStroke(moveStroke)
                         .build();
                 cursorDrag(x1, y1, x2, y2, durationMs);
+                // The callback runs off the RPC thread, without its ThreadLocal.
+                if (request.stale(PhoneAccessibilityService.this)) {
+                    abortError.set(BridgeException.unknown("paused",
+                            "Paused before moving. The initial press already landed."));
+                    result.set(Gesture.CANCELLED);
+                    latch.countDown();
+                    return;
+                }
                 boolean moved = dispatchGesture(moveGd, new GestureResultCallback() {
                     @Override
                     public void onCompleted(GestureDescription gd2) {
@@ -5082,6 +5092,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     }
                 }
                 at = now();
+                InputPauseGuard.beforeInput(this);
                 if (!performGlobalAction(dpadAction)) {
                     if (sent == 0) {
                         throw BridgeException.notSent("global_action_failed",
@@ -5217,6 +5228,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             }
             method = "ime_enter";
             at = now();
+            InputPauseGuard.beforeInput(this);
             boolean ok = field.performAction(AccessibilityAction.ACTION_IME_ENTER.getId());
             if (!ok) {
                 long took = now() - at;
@@ -5323,6 +5335,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, from);
         args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, from);
         long at = now();
+        InputPauseGuard.beforeInput(this);
         if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
             long took = now() - at;
             if (took > SLOW_ACTION_MS) {
@@ -5340,6 +5353,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             Bundle selection = new Bundle();
             selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, from);
             selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, from);
+            InputPauseGuard.beforeInput(this);
             field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection);
             caretRestored = caretAt(field, from);
         }
@@ -5536,6 +5550,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private JSONObject lockPhone() throws Exception {
         // Nothing that keeps or marks the screen for an agent belongs on a locked phone.
         screenHold.cancel();
+        InputPauseGuard.beforeInput(this);
         if (!performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)) {
             throw BridgeException.notSent("global_action_failed", "The system refused the lock action.");
         }

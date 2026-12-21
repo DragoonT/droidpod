@@ -77,7 +77,7 @@ ScrollView
   pref paused: null -> true
   toast: "Paused. Remote access is off."
   sent to tsfunnel: GET /control/status
-  sent to tsfunnel: POST /control/pause {"paused":true}
+  sent to tsfunnel: POST /control/pause {"paused":true,"pause_epoch":1}
 == paused (changes)
         LinearLayout top=18
 -         LinearLayout bg=#FF16281E stroke=#FF274835/1 pad=18,16,18,16
@@ -152,6 +152,7 @@ ScrollView
   pref paused: true -> false
   toast: "Resumed. Connected clients can reach this phone again."
   sent to tsfunnel: GET /control/status
+  sent to tsfunnel: POST /control/pause {"paused":false,"pause_epoch":1}
 == resumed (changes)
         LinearLayout top=18
 -         LinearLayout bg=#FF292014 stroke=#FF543D1D/1 pad=18,16,18,16

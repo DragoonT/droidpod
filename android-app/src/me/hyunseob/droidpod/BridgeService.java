@@ -441,7 +441,11 @@ public class BridgeService extends Service {
                     // Set here on every request, so a client cannot name another one in its arguments.
                     params.put(RpcDispatcher.PARAM_CALLER_ID, req.optString("caller_id", ""));
                     long leaseTtlMs = Math.max(0L, req.optLong("lease_ttl_ms", 0L));
-                    JSONObject result = rpc.dispatch(action, params, SystemClock.uptimeMillis() + budget, callerName, leaseTtlMs);
+                    // Reject an old script even before the control sync reaches Go.
+                    JSONObject result = req.has("script_epoch")
+                            && req.getLong("script_epoch") != InputPauseGuard.capture(this).epoch
+                            ? BridgeException.guarded("paused", "DroidPod was paused on the phone.").toJson(true)
+                            : rpc.dispatch(action, params, SystemClock.uptimeMillis() + budget, callerName, leaseTtlMs);
                     resp.put("ok", true);
                     resp.put("result", result);
                     // tsfunnel passes it on to the client, next to a result.

@@ -220,4 +220,17 @@ public class HardwarePauseTest {
             InputPauseGuard.end();
         }
     }
+
+    @Test public void syncAfterQuickResumeStillReportsPauseEpoch() throws Exception {
+        try (FakeTsfunnel server = new FakeTsfunnel().status("{\"paused\":false,\"pause_epoch\":0}")
+                .answer("/control/pause", 200, "{\"ok\":true}")) {
+            InputPauseGuard.setPaused(service, true);
+            InputPauseGuard.setPaused(service, false);
+            ControlClient.syncControl(service);
+            String requests = server.takeRequests();
+            assertTrue(requests, requests.contains("POST /control/pause"));
+            assertTrue(requests, requests.contains("\"pause_epoch\":1"));
+            assertTrue(requests, requests.contains("\"paused\":false"));
+        }
+    }
 }

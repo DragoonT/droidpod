@@ -41,12 +41,15 @@ final class ControlClient {
     }
 
     /** Reads tsfunnel's state and makes its pause flag match the preference. */
-    static void syncControl(Context ctx) {
+    static synchronized void syncControl(Context ctx) {
         try {
             JSONObject st = control("GET", "/control/status", null);
-            boolean want = Prefs.isPaused(ctx);
-            if (st.optBoolean("paused", false) != want) {
-                control("POST", "/control/pause", new JSONObject().put("paused", want));
+            InputPauseGuard state = InputPauseGuard.capture(ctx);
+            // A pause and resume between polls still invalidates existing scripts.
+            if (st.optBoolean("paused", false) != state.pausedAtArrival
+                    || st.optLong("pause_epoch", 0) != state.epoch) {
+                control("POST", "/control/pause", new JSONObject().put("paused", state.pausedAtArrival)
+                        .put("pause_epoch", state.epoch));
             }
             StringBuilder names = new StringBuilder();
             List<BridgeState.ConnectedClient> list = new ArrayList<>();
