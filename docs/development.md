@@ -50,6 +50,79 @@ outcome. This is a design example, not an available API.
 Combining operations can make sense when separate calls would lose a necessary
 guarantee. Document that guarantee and how partial failures are reported.
 
+### Tool arguments and defaults
+
+The [MCP tools specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
+defines discovery through `tools/list`, an object `inputSchema` for each tool and
+server-side validation of tool inputs. JSON Schema 2020-12 is the default dialect.
+Under [JSON Schema object rules](https://json-schema.org/understanding-json-schema/reference/object#required),
+`required` controls presence. A missing optional integer is valid. An explicit
+`null` has its own type and fails an integer schema. A
+[`default` annotation](https://json-schema.org/understanding-json-schema/reference/annotations)
+documents a value and leaves the instance unchanged.
+
+**DroidPod review checklist**
+
+1. Describe when to call the tool, what it changes, how to read the result and
+   how to recover. Encode types, inclusive bounds, enums, required keys, modes
+   and dependencies in the schema. Close option objects at every level with
+   `additionalProperties: false`. Keep user data such as values inside script
+   `args` open, including arrays and nulls. Keep `allOf`, `anyOf` and `oneOf`
+   below the schema root for [host compatibility](https://github.com/anthropics/claude-code/issues/84056).
+   DroidPod places cross-field rules under an object `if`/`then` guard so
+   standard validators can still check them.
+2. Apply defaults only to missing keys. Check presence before reading the value.
+   Validate zero, false and empty strings as supplied. Document conditional
+   defaults such as the screenshot grid in the property description. Use
+   `default` only when filling the missing key is valid in every mode. Test
+   clients that fill all published defaults. Allow null only with a
+   documented meaning, a matching type such as `["integer","null"]` and handler
+   tests. No current tool option accepts null.
+3. Check `mcp_tools.go`, `mcp_conditions.go` and `mcp_validate.go` together.
+   Enforce the same rules before a phone RPC, screen lease or approval request.
+   Validate each script step before dispatch. Keep Android checks and defaults
+   aligned. JSON Schema counts code points for `maxLength`. Document and check
+   stricter UTF-8 byte limits for scripts and UTF-16 limits for regexes in
+   code. Check live bounds and Android regex syntax on the device. Name the
+   failed option and explain how to fix it. Preserve the outcome of earlier
+   steps.
+4. Start with a valid call in each mode. Test omission, null, wrong types,
+   both bounds and their neighbors, empty strings, false, conflicts and extra
+   keys, including nested objects. Check the JS shorthands and intentional
+   defaults (`read` uses JSON and `wait` skips the tree). Verify refusal before
+   effects. Refresh the [recording and examples](../contract/README.md), review
+   the diff with an independent schema validator and update the tool and script
+   guides. Keep migration examples in documentation and resources that callers
+   request. Give a rejected call a correction specific to the failed option.
+   Keep upgrade instructions out of initialization, discovery, the installed
+   skill and successful responses.
+
+### Request timeouts and tool deadlines
+
+[MCP cancellation and timeouts](https://modelcontextprotocol.io/specification/2026-07-28/basic/utilities/cancellation#timeouts)
+recommend that senders time out each request, cancel on expiry and stop waiting.
+Middleware should allow per-request configuration and retain an overall limit
+even if progress extends the wait. MCP specifies no universal `timeout_ms`
+tool argument, default or meaning for zero.
+
+DroidPod exposes a duration when callers need to control the operation.
+Document the unit, scope, bounds, omission behavior and expiry result.
+A zero wait checks once. A missed condition returns `matched:false` through
+MCP and throws `wait_timeout` in JS. Both script run tools accept a positive
+whole number of milliseconds up to 9223372036854 (the largest whole milliseconds
+in a Go duration). Omission sets no script deadline. Expiry stops the run with
+`script_timeout`. The owner can still stop it with `script_interrupted`.
+Propagate cancellation and test it with and without a deadline. Keep individual
+Android RPC budgets (normally 15 seconds, 45 for `read_list`) and the client's
+request timeout independent. A cancelled request may have sent an input.
+Inspect the screen or `phone_status.last_actions` before retrying.
+
+**Release review for stricter inputs.** New capability? No. Could existing
+calls break? Yes, including null placeholders, clamped values and unused
+action keys. Different defaults when omitted? No. This is **Minor** under
+[Versions and releases](#versions-and-releases). See the
+[caller migration examples](tools.md#arguments-and-migration).
+
 ## Android tests
 
 From the repository root, run `./android-app/test.sh` for JVM and local link tests.

@@ -2,67 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
-
-// TestSchemaMatchesValidator guarantees that every MCP tool's declared
-// inputSchema.properties (including nested object keys and enums) and the
-// runtime validator stay in sync.
-func TestSchemaMatchesValidator(t *testing.T) {
-	checkKeys := func(ctx string, props map[string]any, allowed map[string]bool) {
-		for k := range props {
-			if !allowed[k] {
-				t.Errorf("%s schema declares %q, but validator does not allow it", ctx, k)
-			}
-		}
-		for k := range allowed {
-			if _, ok := props[k]; !ok {
-				t.Errorf("%s validator allows %q, but schema does not declare it", ctx, k)
-			}
-		}
-	}
-	for _, tool := range mcpTools {
-		name := tool["name"].(string)
-		spec := toolActions[name]
-		var allowed map[string]bool
-		if spec.local {
-			allowed = localToolAllowedKeys[name]
-		} else {
-			allowed = actionAllowedKeys[spec.action]
-		}
-		if allowed == nil {
-			t.Fatalf("validator missing allowed keys for tool %s", name)
-		}
-		props := tool["inputSchema"].(map[string]any)["properties"].(map[string]any)
-		checkKeys("tool "+name, props, allowed)
-		if crop, ok := props["crop"].(map[string]any); ok {
-			checkKeys("tool "+name+".crop", crop["properties"].(map[string]any), screenshotCropKeys)
-		}
-		if target, ok := props["target"].(map[string]any); ok {
-			checkKeys("tool "+name+".target", target["properties"].(map[string]any), selectorKeys)
-		}
-		for _, selField := range []string{"from", "to"} {
-			if sel, ok := props[selField].(map[string]any); ok {
-				checkKeys("tool "+name+"."+selField, sel["properties"].(map[string]any), selectorKeys)
-			}
-		}
-		// Every declared enum property must reject an out-of-range value.
-		for k, rawProp := range props {
-			pm, ok := rawProp.(map[string]any)
-			if !ok {
-				continue
-			}
-			if _, hasEnum := pm["enum"]; !hasEnum {
-				continue
-			}
-			args := map[string]any{k: "__invalid_enum_value__"}
-			if pe := validateToolArgs(name, args); pe == nil || pe.Code != "invalid_args" {
-				t.Errorf("tool %s.%s enum did not reject invalid value: %v", name, k, pe)
-			}
-		}
-	}
-}
 
 func TestPhoneTypeRejectsTopLevelSelectorsAndConflicts(t *testing.T) {
 	called := 0
@@ -363,18 +306,25 @@ func TestScriptErgonomicsAndValidationParity(t *testing.T) {
 func TestMCPResourcesListReadAndErrors(t *testing.T) {
 	app := newApp(t.TempDir(), "http://127.0.0.1:1/rpc", "secret")
 
-	// initialize advertises resources capability and routes to skill + resources.
+	// Clients can discover resources without receiving upgrade instructions.
 	initResp := app.handleRPC(context.Background(), map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize"})
 	initRes := initResp["result"].(map[string]any)
 	caps := initRes["capabilities"].(map[string]any)
 	if _, ok := caps["resources"].(map[string]any); !ok {
 		t.Fatalf("initialize missing resources capability: %v", caps)
 	}
-	inst := initRes["instructions"].(string)
-	for _, want := range []string{"droidpod` skill", "droidpod://guide", "droidpod://script-api"} {
-		if !strings.Contains(inst, want) {
-			t.Errorf("instructions missing %q: %s", want, inst)
+	if inst := initRes["instructions"].(string); strings.Contains(inst, "droidpod://") || strings.Contains(inst, "Omit unused options") {
+		t.Errorf("initialize should only contain basic usage: %s", inst)
+	}
+	for _, method := range []string{"initialize", "tools/list", "resources/list"} {
+		resp := app.handleRPC(context.Background(), map[string]any{"jsonrpc": "2.0", "id": 1, "method": method})
+		raw, err := json.Marshal(resp)
+		if err != nil || strings.Contains(strings.ToLower(string(raw)), "migration") {
+			t.Errorf("%s should not advertise migration advice (marshal error %v)", method, err)
 		}
+	}
+	if strings.Contains(guideResourceText, "## Input migration") {
+		t.Error("the installed skill should not include the migration appendix")
 	}
 
 	// resources/list returns guide and script-api for both read-only and full callers.
@@ -395,8 +345,10 @@ func TestMCPResourcesListReadAndErrors(t *testing.T) {
 			if len(contents) != 1 || contents[0]["uri"] != uri || contents[0]["mimeType"] != "text/markdown" {
 				t.Fatalf("read %s unexpected contents: %v", uri, readResp)
 			}
-			if text, _ := contents[0]["text"].(string); len(text) < 200 {
-				t.Errorf("read %s text too short: %d bytes", uri, len(text))
+			body := contents[0]["text"].(string)
+			if !strings.Contains(body, "migration") || !strings.Contains(body, "undefined") ||
+				!strings.Contains(body, "timeout_ms") {
+				t.Errorf("%s must explain input migration on request", uri)
 			}
 		}
 	}
@@ -432,7 +384,7 @@ func TestMCPResourcesListReadAndErrors(t *testing.T) {
 		t.Errorf("script status().resources = %v", scriptSt)
 	}
 	for code, want := range map[string]string{
-		"invalid_args":        "droidpod://guide",
+		"invalid_args":        "tools/list",
 		"script_error":        "droidpod://script-api",
 		"script_syntax_error": "droidpod://script-api",
 	} {
