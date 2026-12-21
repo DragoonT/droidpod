@@ -11,7 +11,7 @@
   <a href="https://github.com/HyunSeob/droidpod/releases"><img src="https://img.shields.io/github/v/release/HyunSeob/droidpod?sort=semver" alt="Release"></a>
   <a href="https://github.com/HyunSeob/droidpod/stargazers"><img src="https://img.shields.io/github/stars/HyunSeob/droidpod" alt="GitHub stars"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Android-9%2B%20%C2%B7%20arm64%20%2F%20armeabi--v7a-3DDC84" alt="Android 9+ arm64 and armeabi-v7a">
+  <img src="https://img.shields.io/badge/Android-9%2B%20%C2%B7%20arm64%20%2F%20armeabi--v7a%20%2F%20x86__64-3DDC84" alt="Android 9+ arm64, armeabi-v7a and x86_64">
   <img src="https://img.shields.io/badge/MCP-Streamable%20HTTP%20%2B%20OAuth%202.0-8A2BE2" alt="MCP Streamable HTTP + OAuth 2.0">
 </p>
 
@@ -58,7 +58,7 @@ and turn off your computer.
 
 ## Quick start
 
-Use a **spare ARM phone (64-bit or 32-bit) running Android 9 or newer**, a [Tailscale account](https://tailscale.com)
+Use a **spare Android 9+ device (64-bit ARM, 32-bit ARM or `x86_64`)**, a [Tailscale account](https://tailscale.com)
 and a client that supports remote MCP over Streamable HTTP with OAuth.
 
 > **Runs on** Samsung, Xiaomi, Motorola and OnePlus devices with Android 10, 13, 15, 16 and 17, as tested by
@@ -71,7 +71,7 @@ and a client that supports remote MCP over Streamable HTTP with OAuth.
 </p>
 
 1. **Install the APK.** Scan the QR code or open [Install & connect](https://hyunseob.github.io/droidpod/install.html)
-   on the phone. You can also [download the APK and checksums](https://github.com/HyunSeob/droidpod/releases/latest).
+   on the phone. For `x86_64`, choose the `-x86_64.apk` file when you [download the APK and checksums](https://github.com/HyunSeob/droidpod/releases/latest).
 2. **Complete the in-app checks.** Allow notifications, Accessibility and notification access,
    then exempt DroidPod from battery optimization. On Android 13+, you may need
    **App info → ⋮ → Allow restricted settings** first.

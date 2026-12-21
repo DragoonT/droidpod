@@ -63,7 +63,7 @@ automatically), JDK 17, and the Android SDK with `platforms;android-36` and `bui
 installed version from 34 up is picked automatically). No Gradle.
 
 ```bash
-# 1. Test, then cross-compile the embedded server. CGO must stay off.
+# 1. Test, then cross-compile the embedded server for arm64-v8a with CGO off.
 cd tsfunnel
 go vet ./... && go test -race ./...
 CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -ldflags="-s -w" -o libtsfunnel.so .
@@ -92,6 +92,19 @@ CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 \
 
 cd ../android-app
 TARGET_ABI=armeabi-v7a ./build.sh
+```
+
+**64-bit x86 (`x86_64`) devices and emulators.** For an Android `x86_64` system image, use
+Go's `android/amd64` target and the NDK compiler for API 28. On Linux with `ANDROID_NDK_HOME` set:
+
+```bash
+cd tsfunnel
+CGO_ENABLED=1 GOOS=android GOARCH=amd64 \
+  CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang" \
+  go build -trimpath -ldflags="-s -w" -o libtsfunnel.so .
+
+cd ../android-app
+TARGET_ABI=x86_64 ./build.sh
 ```
 
 **Signing.** Without further configuration the APK is signed with a debug key that `build.sh` creates in
@@ -171,17 +184,19 @@ Fixes go into the next release only; older versions get no updates of their own.
 these must stay as they are, or phones already out there stop finding updates:
 
 - The newest full release is at `releases/latest` and its tag is `vX.Y.Z`.
-- It holds `droidpod-<tag>.apk`, `droidpod-<tag>-armeabi-v7a.apk` and `SHA256SUMS.txt`, which lists both.
+- It holds `droidpod-<tag>.apk`, `droidpod-<tag>-armeabi-v7a.apk` and `droidpod-<tag>-x86_64.apk`.
+  `SHA256SUMS.txt` lists all three. The updater picks the first supported ABI in Android's preferred order
+  and requires the checksum for that exact filename.
 - `versionName` is the tag without `v`, and `versionCode` is higher than in every earlier release.
 - It is signed with the same key, whose certificate is `UpdateRules.RELEASE_CERT`. Android installs an update
   only over the same signature, so without that key no installed copy can be updated: keep a backup of it.
 
 A copy signed with any other key, such as your own build, shows that it cannot update itself.
 
-**CI and signing.** [`ci.yml`](../.github/workflows/ci.yml) vets, tests and builds both `arm64-v8a` and
-`armeabi-v7a` APKs on every push and pull request to `main`. [`release.yml`](../.github/workflows/release.yml)
-publishes both APKs with `SHA256SUMS.txt`. With the repository secrets `ANDROID_KEYSTORE_B64` (the keystore,
+**CI and signing.** [`ci.yml`](../.github/workflows/ci.yml) vets, tests and builds `arm64-v8a`,
+`armeabi-v7a` and `x86_64` APKs on every push and pull request to `main`. [`release.yml`](../.github/workflows/release.yml)
+publishes all three APKs with `SHA256SUMS.txt`. With the repository secrets `ANDROID_KEYSTORE_B64` (the keystore,
 base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` it ships
-`droidpod-<tag>.apk` (`arm64-v8a`) and `droidpod-<tag>-armeabi-v7a.apk` (`armeabi-v7a`) signed with that key;
-without them it ships `droidpod-<tag>-debug.apk` and `droidpod-<tag>-armeabi-v7a-debug.apk`, signed with a
-throwaway key that cannot be updated in place.
+the three files above signed with that key. Without them it adds `-debug` before `.apk` on each file
+(for example, `droidpod-<tag>-x86_64-debug.apk`) and signs with a throwaway key. Those builds cannot
+update in place from official releases.
