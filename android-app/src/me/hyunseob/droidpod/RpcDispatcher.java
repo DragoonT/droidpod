@@ -164,7 +164,7 @@ final class RpcDispatcher {
             try {
                 result = dispatchInner(action, p, deadline);
             } catch (BridgeException e) {
-                result = failure(e, p, mutating);
+                result = failure(e, p, mutating, deadline);
             } catch (Throwable t) {
                 Log.e(TAG, "RPC " + action + " failed", t);
                 result = BridgeException.failed("internal_error", String.valueOf(t)).toJson(mutating);
@@ -197,7 +197,7 @@ final class RpcDispatcher {
             try {
                 result = dispatchInner(action, p, deadline);
             } catch (BridgeException e) {
-                result = failure(e, p, true);
+                result = failure(e, p, true, deadline);
             } catch (Throwable t) {
                 // An unexpected failure mid-action says nothing about delivery.
                 Log.e(TAG, "RPC " + action + " failed", t);
@@ -256,14 +256,14 @@ final class RpcDispatcher {
         ax.overlayActionEnd(leaseTtlMs);
     }
 
-    private JSONObject failure(BridgeException e, JSONObject p, boolean mutating) {
+    private JSONObject failure(BridgeException e, JSONObject p, boolean mutating, long deadline) {
         JSONObject out = e.toJson(mutating);
         PhoneAccessibilityService ax = PhoneAccessibilityService.instance;
         if (!p.optBoolean("return_tree", true)) {
             out.remove("screen");
         } else if (e.attachScreen && ax != null && !out.has("screen")) {
             try {
-                out.put("screen", ax.captureAfterFailure(p));
+                out.put("screen", ax.captureAfterFailure(p, deadline));
             } catch (Exception ignored) {
             }
         }
@@ -484,17 +484,18 @@ final class RpcDispatcher {
             out.put("post_notifications_granted", postNotifsGranted);
             out.put("screen_on", pm != null && pm.isInteractive());
             LockScreen.describe(ctx, out);
+            boolean sensitiveActive;
             if (ax != null) {
-                ax.fillStatus(out);
+                sensitiveActive = ax.fillStatus(out);
             } else {
                 out.put("foreground_package", PhoneAccessibilityService.lastPackage);
+                sensitiveActive = Prefs.sensitiveGuardEnabled(ctx)
+                        && Prefs.sensitiveApps(ctx).covers(PhoneAccessibilityService.lastPackage);
             }
             boolean guard = Prefs.sensitiveGuardEnabled(ctx);
             out.put("sensitive_guard", guard);
             // Says only that a protected app is up, never what it shows.
-            out.put("sensitive_app_active", ax != null
-                    ? ax.sensitiveOnScreen() != null
-                    : guard && Prefs.sensitiveApps(ctx).covers(PhoneAccessibilityService.lastPackage));
+            out.put("sensitive_app_active", sensitiveActive);
             if (inputLock.isLocked()) out.put("busy_with", "phone_" + busyWith);
 
             JSONArray issues = collectStatusIssues(accessibilityEnabled, accessibilityConfigured,
@@ -529,7 +530,7 @@ final class RpcDispatcher {
             if (ax == null) {
                 throw AccessibilityMonitor.disconnected(ctx);
             }
-            ax.guardScreen(true);
+            ax.guardScreen(true, deadline);
             ax.guardPixels();
             return ax.takeLegacyScreenshotBase64(p);
         }
@@ -610,14 +611,14 @@ final class RpcDispatcher {
         // is redacted); capturing its pixels or operating it is not.
         boolean readsTree = "get_tree".equals(action) || "wait".equals(action) || "find".equals(action);
         if (readsTree || SCREEN_INPUTS.contains(action)) {
-            ax.guardScreen(!readsTree);
+            ax.guardScreen(!readsTree, deadline);
         }
 
         if ("get_tree".equals(action)) {
-            return ax.getTree(p);
+            return ax.getTree(p, deadline);
         }
         if ("find".equals(action)) {
-            return ax.find(p);
+            return ax.find(p, deadline);
         }
         if ("screenshot".equals(action)) {
             ax.guardPixels();
@@ -792,7 +793,7 @@ final class RpcDispatcher {
         if (ax != null) {
             // startActivity only queues the launch; say whether the app really came up.
             out.put("launched", ax.waitForForeground(targetPkg, until(openWaitEnd(p, timeoutMs, deadline))));
-            ax.finishAction(out, before, SystemClock.uptimeMillis(), p);
+            ax.finishAction(out, before, SystemClock.uptimeMillis(), p, deadline);
         }
         return out;
     }
@@ -879,10 +880,10 @@ final class RpcDispatcher {
                     && settleMode != PhoneAccessibilityService.SettleMode.NONE;
             if (waitPkg != null) {
                 ax.finishLink(out, before, p, waitPkg, waitPkg.equals(handlerPkg),
-                        openWaitEnd(p, timeoutMs, deadline));
+                        openWaitEnd(p, timeoutMs, deadline), deadline);
             } else {
                 if (waitChange) ax.waitForChange(before, PhoneAccessibilityService.changeWaitMs(settleMode));
-                ax.finishAction(out, before, SystemClock.uptimeMillis(), p);
+                ax.finishAction(out, before, SystemClock.uptimeMillis(), p, deadline);
             }
         }
         return out;
