@@ -167,8 +167,13 @@ the picture.
    return. Existing agents can see the current screen again after return.
    Notifications posted during control are withheld from the notification
    feed and webhook. Content left in an app may still be readable later.
-5. Closing the tab, losing the connection, pausing or restarting keeps agents
-   blocked. Reopen `/take` and reconnect explicitly. If a previous connection
+5. The phone starts a five-minute timer when you take control or reconnect.
+   Successful phone input resets it. Watching the screen or closing the tab
+   does not. DroidPod may wake an unlocked display. It presses Home once
+   and waits up to 10 seconds for the launcher. If the phone is locked, Home
+   cannot be verified or the timer is 30 seconds late, agents stay blocked.
+   Pause, revocation and restart cancel the timer.
+   Reopen `/take` and reconnect explicitly. If a previous connection
    is still active, wait 15 seconds. You can also end the session in the
    DroidPod app. **Revoke All** invalidates all owner sessions and removes
    passkey registrations on the phone. Use the pairing code for recovery.
