@@ -76,6 +76,14 @@ Use [paste](#clipboard) once per call. Never repeat a paste with an uncertain ou
 
 Check `status.browser.available` before starting. All paired clients share the browser profile and signed-in sites. Only the client that starts a live task can continue it.
 
+If `available: false`, check `status.browser.reason` before retrying.
+
+| Reason | What to do |
+| --- | --- |
+| `android_version` | Use Android 10 or later for browser tasks. |
+| `engine_failed` | The browser engine could not load. Check for a [DroidPod update](#updating-droidpod) and report the device model and Android version if it persists. |
+| `disabled_by_owner` | Only the owner can enable **Settings → Managed Browser → Let agents use the browser** on the phone. |
+
 Start a task with `run` using `target:"browser"` and `return browser.open(args.url).snapshot()`. Pass a URL in `args`. The result includes an opaque `task_id`. Reuse that ID in each continuation. Reacquire the page from its label in the task summary. This example assumes the first page is `p1` and its latest snapshot contains `@21`.
 
 ```ts
@@ -170,7 +178,7 @@ If the returned tab is asleep and fails to wake, use `page.goto(url)` to replace
 or `page.close()` to discard it. Owner-opened tabs still belong to the owner.
 Snapshot the new document or a remaining tab before acting.
 Declining a browser invitation or letting it expire ends that browser task.
-Before the owner claims an invitation, the requesting client can cancel it with `release` for that target. Include `task_id` for the browser. Only the owner can return or end a claimed browser task. **End task** closes all tabs and allows a fresh task with the same signed-in sites.
+Before the owner claims an invitation, the requesting client can cancel it with `release` for that target. Include `task_id` for the browser. Only the owner can return or end a claimed browser task. **End** (**End task** in the remote viewer) closes all tabs and allows a fresh task with the same signed-in sites.
 
 On the phone, watching is read-only until the owner taps **Take control**. A live off-screen tab keeps its document, scripts, form state and history through takeover and return. For passwords or Android Autofill, direct the owner to **New tab**. New local tabs and solo browsing use a native Android surface. Returning reopens native tabs at their final URLs and can lose unsent edits. All tabs share site data. Take a fresh snapshot even when the returned page looks unchanged. Backgrounding the viewer never returns control.
 

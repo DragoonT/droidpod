@@ -133,7 +133,8 @@ Save edits in native tabs before choosing **Return to agent**. DroidPod
 reopens those tabs at their final addresses and can lose drafts and history.
 Live off-screen pages stay open without reloading, so the agent can see the
 page you leave behind. Only **Return to agent** gives the agent its task back.
-**End task** closes all tabs and keeps saved sign-ins.
+**End** (**End task** in the remote viewer) closes all tabs and keeps saved
+sign-ins.
 
 ## Take over the managed browser
 
@@ -156,9 +157,17 @@ the scripts of the agent's page.
 
 **Return control** lets the named client see signed-in pages again after a fresh
 snapshot. **End task** closes all tabs. Any paired client can start a new task
-using saved site data. Use **Clear** on the phone to remove saved sign-ins. If disconnected,
-open `/take` and reconnect or end the task. You can still end it after a restart
-even if all tabs were lost. Declining a pending request ends the agent's task.
+using saved site data. If disconnected, open `/take` and reconnect or end the
+task. You can still end it after a restart even if all tabs were lost.
+Declining a pending request ends the agent's task.
+
+To end a task from the phone, open **Settings → Managed Browser**. Save
+any edits first. Each of these actions closes every tab, including yours.
+
+- Choose **Stop** to end just this task and keep saved sign-ins.
+- Turn off **Let agents use the browser** to prevent new tasks too.
+- Choose **Cookies and site data → Clear** to delete cookies and site data
+  for all sites in this browser. You’ll need to sign in again.
 
 ## Connection and latency
 
