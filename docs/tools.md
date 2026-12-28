@@ -594,6 +594,10 @@ conflicting target modes such as `node_id` + selector or `node_id` + `x`/`y` are
 In `phone.wait`, when `editable` is omitted, plain `text` never matches inside an input field unless `hint`, `res_id` or `class` is given; explicit `editable: true` matches input fields and explicit `editable: false` excludes them even alongside `hint`, `res_id` or `class`. `text_gone` is always an independent whole-screen non-input text check and is not scoped by `editable`, `clickable`, or `within`.
 Text of a protected app's notification never matches.
 
+`phone.wait` checks the condition again when Android reports a screen change. It also polls
+in case the app sends no event. If Android temporarily provides no active tree during a window
+transition, `text_gone` waits for a readable active or focused window or the timeout.
+
 ## Reading a list
 
 `phone.readList` reads the visible rows of the list (the largest scrollable container, the one `within`

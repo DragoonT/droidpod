@@ -99,6 +99,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private static final long TREE_RESERVE_MS = 1500;
     private static final long SCROLL_LOOP_BUDGET_MS = 12000;
     private static final int WAIT_MAX_MS = 10000;
+    private static final int WAIT_EVENT_GAP_MS = 32;
     /** How long an app that was gone for a moment has to stay before it counts as where a link ended. */
     private static final long GIVE_WAY_MS = 700;
 
@@ -125,6 +126,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
             | AccessibilityEvent.TYPE_VIEW_CLICKED
             | AccessibilityEvent.TYPE_VIEW_SELECTED;
 
+    // Capture before scanning so an event between the scan and wait cannot be lost.
+    private final Object uiChange = new Object();
+    private volatile long uiRevision;
     private volatile long lastUiEventAt;
     private volatile long lastStructuralEventAt;
     // The accessibility thread is the only writer. A window can change
@@ -346,6 +350,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 dismissBlackScreen(blackScreen);
             }
         }
+        if ((type & UI_EVENT_MASK) != 0) {
+            synchronized (uiChange) {
+                uiRevision++;
+                uiChange.notifyAll();
+            }
+        }
     }
 
     private static boolean isStructuralContentChange(int type, AccessibilityEvent event) {
@@ -555,6 +565,19 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     private static long now() {
         return SystemClock.uptimeMillis();
+    }
+
+    // An event only brings the next guarded scan forward. Coalesce bursts and
+    // keep the original polling deadline for apps that never send an event.
+    private void awaitRescan(long revision, long earliest, long fallback) throws InterruptedException {
+        synchronized (uiChange) {
+            while (true) {
+                long next = revision == uiRevision ? fallback : Math.min(earliest, fallback);
+                long left = next - now();
+                if (left <= 0) return;
+                uiChange.wait(left);
+            }
+        }
     }
 
     private static void sleep(long ms) {
@@ -1170,6 +1193,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private AccessibilityNodeInfo getActiveRoot(long deadline) {
+        return getActiveRoot(deadline, true);
+    }
+
+    private AccessibilityNodeInfo getActiveRoot(long deadline, boolean allowUnfocusedFallback) {
         if (now() >= deadline) return null;
         Diagnostics.RpcTrace trace = Diagnostics.currentRpc();
         if (trace != null) trace.rootCalls++;
@@ -1195,6 +1222,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 if (r != null) return r;
             }
         }
+        // An unrelated split-screen app or status bar cannot prove disappearance.
+        if (!allowUnfocusedFallback) return null;
         // 2. Application windows
         for (AccessibilityWindowInfo w : windows) {
             if (now() >= deadline) return null;
@@ -6379,12 +6408,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
         boolean matched = false;
         Scan hit = null;
+        long nextPoll = start;
         while (true) {
+            long revision = uiRevision;
             refreshCache();
             // A wait can outlast the app it started in; matching text inside a
             // protected app would leak its screen one guess at a time.
             guardScreen(false);
-            AccessibilityNodeInfo root = getActiveRoot();
+            AccessibilityNodeInfo root = getActiveRoot(Long.MAX_VALUE, textGone == null);
             boolean ok = true;
             Scan s = null;
             if (pkg != null && !pkg.equals(foregroundPackage())) ok = false;
@@ -6398,15 +6429,21 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 s = scan(root, text, exact);
                 if (s.match == null) ok = false;
             }
-            if (ok && textGone != null && scan(root, textGone, exact).match != null) ok = false;
+            // An event can arrive between windows. A missing tree cannot confirm disappearance.
+            if (ok && textGone != null && (root == null || scan(root, textGone, exact).match != null)) ok = false;
             if (ok) {
                 matched = true;
                 hit = s;
                 break;
             }
-            if (now() >= end) break;
-            long pollMs = (now() - start) < 800 ? 80 : 150;
-            sleep(Math.min(pollMs, Math.max(1, end - now())));
+            long checked = now();
+            if (checked >= end) break;
+            // An unrelated event must not postpone the next silent poll.
+            if (checked >= nextPoll) {
+                long pollMs = (checked - start) < 800 ? 80 : 150;
+                nextPoll = Math.min(end, checked + pollMs);
+            }
+            awaitRescan(revision, checked + WAIT_EVENT_GAP_MS, nextPoll);
         }
 
         JSONObject out = new JSONObject();
