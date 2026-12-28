@@ -2,6 +2,12 @@
 
 Use `run` with `target:"phone"` for the methods below. Call `screenshot`, `status` and `release` separately.
 
+## When the phone screen is reserved
+
+A run acquires the phone lease at the first step that needs the screen, including a screen read or a notification button. `phone.apps()` and `phone.notifications()` can run while another client holds the screen. They leave an existing lease in place.
+
+On Android 12 or later, `phone.replyNotification()` also works without a lease. DroidPod excludes replies that directly launch an Activity. Android 9–11 still require a lease for replies. If a later screen step returns `busy`, check `outcome` and retry only unfinished work. A reply may already have been sent.
+
 ## Reach the right app
 
 - Resolve the name or package with `phone.apps("Notes")`. Use `phone.openApp("Notes")`. With Accessibility connected, check both `launched` and the final `screen`. Another app may have taken focus.
@@ -44,4 +50,4 @@ Read `phone.notifications()` and verify the app, sender, conversation and messag
 - For an authorized reply, use `phone.replyNotification({reply_key:args.key, message:args.message, operation_id:args.id})`. Use the current `reply_key` and a unique ID. Reuse the ID only for the same retry. On `notification_changed` reread the thread.
 - A button can delete content or launch an app. Verify the active post and exact `actions[]` title. From the same client, send its single-use `action_key` with `phone.notificationAction({action_key:args.key})`. This needs Accessibility and an awake, unlocked phone. Verify the effect in the app. A missing key proves nothing about delivery. Never fetch a new key to repeat an uncertain action.
 
-Stop on `protected_ui`, `blocked_app` or `blocked_notification`. On `accessibility_disabled` check `status.issues` and allow Android time to reconnect an unbound service. Check `status.last_actions` after uncertain delivery. Finish with `release` and `{"target":"phone"}`.
+Stop on `protected_ui`, `blocked_app` or `blocked_notification`. On `accessibility_disabled` check `status.issues` and allow Android time to reconnect an unbound service. Check `status.last_actions` after uncertain delivery. If you acquired the screen lease, finish with `release` and `{"target":"phone"}`.
