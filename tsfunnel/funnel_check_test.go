@@ -194,7 +194,7 @@ func TestFunnelCheckReportsPartialIngress(t *testing.T) {
 				public.routes[fmt.Sprintf("2001:db8::%d", i+1)] = to
 			}
 			got := public.checker(cfg).check(t.Context(), "example.com")
-			if got.Result != tc.want || got.IPv4 != tc.f4 || got.IPv6 != tc.f6 {
+			if got.Result != tc.want || got.IPv4 != tc.f4 || got.IPv6 != tc.f6 || got.transientTLS != (tc.want == "tls") {
 				t.Fatalf("got %+v", got)
 			}
 			if len(public.dialed) != len(public.routes) {
@@ -221,7 +221,7 @@ func TestFunnelCheckBoundsSilentIngress(t *testing.T) {
 	c.probeTimeout = 300 * time.Millisecond
 	got := c.check(t.Context(), "example.com")
 	want := funnelFamily{OK: 1, TLS: 1}
-	if got.Result != "partial" || got.IPv4 != want || got.IPv6 != want {
+	if got.Result != "partial" || got.transientTLS || got.IPv4 != want || got.IPv6 != want {
 		t.Fatalf("got %+v", got)
 	}
 	// In parallel, and with the milestones of an endpoint that answered.
@@ -437,11 +437,30 @@ func TestFunnelCheckSendsOneBoundedAnonymousRequestToEach(t *testing.T) {
 	}
 	// A certificate that is not trusted, or is for another name, is a TLS failure.
 	for host, cfg := range map[string]*tls.Config{"example.com": nil, "other.test": cfg} {
-		if got := public.checker(cfg).check(t.Context(), host); got.Result != "tls" || got.Connected < 0 || got.Secure != -1 {
+		if got := public.checker(cfg).check(t.Context(), host); got.Result != "tls" || got.transientTLS || got.Connected < 0 || got.Secure != -1 {
 			t.Fatalf("untrusted TLS for %s: %+v", host, got)
 		}
 	}
 	if calls.Load() != 4 {
 		t.Fatal("request sent over untrusted TLS")
+	}
+}
+
+func TestFunnelConfirmationRejectsMixedTLSFailures(t *testing.T) {
+	drop := endpointProbe{stage: "tls", transientTLS: true, v4: true}
+	cert := endpointProbe{stage: "tls"}
+	for _, probes := range [][]endpointProbe{{drop, cert}, {cert, drop}} {
+		if got := summarizeFunnel(probes); got.Result != "tls" || got.transientTLS {
+			t.Fatalf("certificate failure should suppress automatic recovery: %+v", got)
+		}
+	}
+}
+
+func TestFunnelCheckTransientTLS(t *testing.T) {
+	for _, err := range []error{io.EOF, io.ErrUnexpectedEOF, context.DeadlineExceeded,
+		&net.OpError{Op: "read", Err: syscall.ECONNRESET}, syscall.EPIPE} {
+		if !transientHandshakeError(err) {
+			t.Errorf("handshake error should be transient: %v", err)
+		}
 	}
 }

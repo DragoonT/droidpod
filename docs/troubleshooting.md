@@ -100,6 +100,26 @@ While a partial outage lasts, clients that try another address after a timeout c
 still connect. If the client runs inside your tailnet,
 [Tailnet Only](setup.md#network-mode-public-funnel-or-tailnet-only) does not use Funnel ingress.
 
+### Automatic reconnection
+
+DroidPod refreshes the Tailscale connection when Android reports a network
+return, even if the phone keeps the same IP address. It retries a failed or
+deferred refresh up to three times using the latest network state.
+
+In **Public Funnel** mode, a paired phone checks its own anonymous `/health`
+over a fresh connection after five minutes without HTTP requests. These checks
+can use mobile data. They require a validated network and an online Tailscale
+node. DroidPod skips them during Pause, Take Control and active requests.
+If the first handshake times out or drops, DroidPod checks all public
+endpoints 30 seconds later on the same network. It refreshes the connection
+only if every endpoint that accepted TCP also timed out or dropped the
+handshake. Partial outages and certificate errors do not trigger recovery.
+If the refresh fails, DroidPod checks again after 30 seconds and retries once
+if the problem persists. A successful refresh delays the next automatic check
+by 30 minutes. This does not restart the server or reset pairing.
+Android sleep can delay checks.
+Like a manual check, a successful result only covers the route from this phone.
+
 ## Diagnosing TLS delays
 
 Reuse one HTTP client and connection pool across calls. Both modes support

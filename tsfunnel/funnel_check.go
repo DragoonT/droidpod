@@ -25,15 +25,29 @@ func (a *App) controlFunnelCheck(w http.ResponseWriter, r *http.Request) {
 	if !readControlBody(w, r, &struct{}{}) {
 		return
 	}
-	if !a.funnelMode || a.transport.Load() == nil || !strings.HasSuffix(hostOnly(a.publicBase), ".ts.net") ||
-		!a.checkingFunnel.CompareAndSwap(false, true) {
+	result, ok := a.probeFunnel(r.Context(), true)
+	if !ok {
 		writeControlJSON(w, http.StatusConflict, map[string]bool{"ok": false})
 		return
 	}
+	writeControlJSON(w, http.StatusOK, result)
+}
+
+func (a *App) probeFunnel(ctx context.Context, allEndpoints bool) (funnelResult, bool) {
+	if !a.funnelMode || a.transport.Load() == nil || !strings.HasSuffix(hostOnly(a.publicBase), ".ts.net") ||
+		!a.checkingFunnel.CompareAndSwap(false, true) {
+		return funnelResult{}, false
+	}
 	defer a.checkingFunnel.Store(false)
-	// The only destination comes from tsnet.Self, never from a request or a
-	// preference.
-	writeControlJSON(w, http.StatusOK, newFunnelChecker().check(r.Context(), hostOnly(a.publicBase)))
+	// The only destination comes from tsnet.Self. Routine checks use one
+	// connection. Manual checks and confirmations cover every public ingress.
+	c := newFunnelChecker()
+	host := hostOnly(a.publicBase)
+	if allEndpoints {
+		return c.check(ctx, host), true
+	}
+	p := c.probe(ctx, time.Now(), host, net.JoinHostPort(host, "443"))
+	return funnelResult{Result: p.stage, transientTLS: p.transientTLS}, true
 }
 
 // Check the resolved address at the socket. A private or MagicDNS answer
@@ -63,12 +77,13 @@ const (
 // that got furthest (the fastest of them). A missing milestone is -1, distinct
 // from a sub-millisecond success.
 type funnelResult struct {
-	Result    string       `json:"result"`
-	Elapsed   int64        `json:"elapsed_ms"`
-	Connected int64        `json:"connected_ms"`
-	Secure    int64        `json:"secure_ms"`
-	IPv4      funnelFamily `json:"ipv4"`
-	IPv6      funnelFamily `json:"ipv6"`
+	Result       string       `json:"result"`
+	Elapsed      int64        `json:"elapsed_ms"`
+	Connected    int64        `json:"connected_ms"`
+	Secure       int64        `json:"secure_ms"`
+	IPv4         funnelFamily `json:"ipv4"`
+	IPv6         funnelFamily `json:"ipv6"`
+	transientTLS bool         // Local recovery hint, never part of the diagnostic reply.
 }
 
 // funnelFamily counts the probed endpoints of one IP family: those that
@@ -95,7 +110,7 @@ func (f *funnelFamily) failed() int {
 // endpointProbe is the outcome of one endpoint. The stage is "ok" or the one
 // that failed.
 type endpointProbe struct {
-	v4                       bool
+	v4, transientTLS         bool
 	stage                    string
 	connected, secure, ended int64
 }
@@ -145,7 +160,10 @@ func (c *funnelChecker) check(parent context.Context, host string) funnelResult 
 	probes := make([]endpointProbe, len(endpoints))
 	var wg sync.WaitGroup
 	for i, ip := range endpoints {
-		wg.Go(func() { probes[i] = c.probe(ctx, start, host, ip) })
+		wg.Go(func() {
+			probes[i] = c.probe(ctx, start, host, netip.AddrPortFrom(ip, 443).String())
+			probes[i].v4 = ip.Is4()
+		})
 	}
 	wg.Wait()
 	return done(summarizeFunnel(probes))
@@ -201,7 +219,7 @@ func funnelEndpoints(addrs []netip.Addr) []netip.Addr {
 // probe sends one anonymous request to one address: no proxy, cookies,
 // credentials, connection reuse or redirects. The certificate is still checked
 // against host.
-func (c *funnelChecker) probe(parent context.Context, start time.Time, host string, ip netip.Addr) endpointProbe {
+func (c *funnelChecker) probe(parent context.Context, start time.Time, host, address string) endpointProbe {
 	ctx, cancel := context.WithTimeout(parent, c.probeTimeout)
 	defer cancel()
 	// The callbacks may run on transport goroutines even after cancellation.
@@ -209,7 +227,7 @@ func (c *funnelChecker) probe(parent context.Context, start time.Time, host stri
 	connected.Store(-1)
 	secure.Store(-1)
 	result := func(ok bool) endpointProbe {
-		p := endpointProbe{v4: ip.Is4(), stage: "tcp", connected: connected.Load(), secure: secure.Load(),
+		p := endpointProbe{stage: "tcp", connected: connected.Load(), secure: secure.Load(),
 			ended: time.Since(start).Milliseconds()}
 		switch {
 		case ok:
@@ -223,7 +241,7 @@ func (c *funnelChecker) probe(parent context.Context, start time.Time, host stri
 	}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			conn, err := c.dial(ctx, network, netip.AddrPortFrom(ip, 443).String())
+			conn, err := c.dial(ctx, network, address)
 			if err == nil {
 				connected.Store(time.Since(start).Milliseconds())
 			}
@@ -244,7 +262,9 @@ func (c *funnelChecker) probe(parent context.Context, start time.Time, host stri
 	req.Header.Set(probeHeader, "1")
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return result(false)
+		p := result(false)
+		p.transientTLS = p.stage == "tls" && transientHandshakeError(err)
+		return p
 	}
 	defer resp.Body.Close()
 	var health struct {
@@ -256,12 +276,20 @@ func (c *funnelChecker) probe(parent context.Context, start time.Time, host stri
 		json.Unmarshal(body, &health) == nil && health.OK && health.Service == "droidpod")
 }
 
+func transientHandshakeError(err error) bool {
+	var ne net.Error
+	return (errors.As(err, &ne) && ne.Timeout()) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+}
+
 // summarizeFunnel reports "ok" when every endpoint this network can reach
 // answered, "partial" when only some did, and otherwise the furthest stage any
 // endpoint failed at.
 func summarizeFunnel(probes []endpointProbe) funnelResult {
 	res := funnelResult{Result: "tcp", Connected: -1, Secure: -1}
 	var best *endpointProbe
+	transient := 0
 	for i := range probes {
 		p := &probes[i]
 		family := &res.IPv6
@@ -273,6 +301,9 @@ func summarizeFunnel(probes []endpointProbe) funnelResult {
 			family.OK++
 		case "tls":
 			family.TLS++
+			if p.transientTLS {
+				transient++
+			}
 		case "http":
 			family.HTTP++
 		default:
@@ -288,6 +319,9 @@ func summarizeFunnel(probes []endpointProbe) funnelResult {
 	}
 	res.Result, res.Connected, res.Secure = best.stage, best.connected, best.secure
 	v4, v6 := &res.IPv4, &res.IPv6
+	// A healthy endpoint, an HTTP response or a certificate failure rules
+	// out a uniform handshake stall, regardless of which endpoint was fastest.
+	res.transientTLS = res.Result == "tls" && transient == v4.TLS+v6.TLS
 	v4.Unreachable = v4.TCP > 0 && v4.connected() == 0 && v6.connected() > 0
 	v6.Unreachable = v6.TCP > 0 && v6.connected() == 0 && v4.connected() > 0
 	if res.Result == "ok" && v4.failed()+v6.failed() > 0 {
